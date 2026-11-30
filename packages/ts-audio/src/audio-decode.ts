@@ -174,13 +174,13 @@ async function decodeDirect(bytes: Uint8Array, options: DecodeAudioOptions): Pro
   const opus = await optional(() => import('@ts-audio/opus'))
   const mp3 = await optional(() => import('@ts-audio/mp3'))
   const vorbis = await optional(() => import('@ts-audio/vorbis'))
-  // An Ogg file may hold either codec, so the more specific test comes first;
-  // anything else in an Ogg container is named by decodeOggOpus's error.
+  // Ogg Vorbis and Ogg Opus are read whole here; anything else in Ogg --
+  // FLAC -- goes through the Ogg container reader below.
   if (vorbis?.isOggVorbis(bytes)) {
     decoded = vorbis.decodeOggVorbis(bytes, { signal: options.signal, maxDurationSeconds: limit })
     codec = 'vorbis'
   }
-  else if (opus?.isOgg(bytes)) {
+  else if (opus?.isOgg(bytes) && firstOggPacketStartsWith(bytes, 'OpusHead')) {
     decoded = opus.decodeOggOpus(bytes, options.signal)
     codec = 'opus'
   }
@@ -228,6 +228,14 @@ async function readWholeWhenDirect(input: string | Source, maxBytes?: number): P
   if (!head || !(isOggMagic(head) || startsWithText(head, 'RIFF') || startsWithText(head, 'RF64') || startsWithText(head, 'ID3') || (head[0] === 0xFF && (head[1] & 0xE0) === 0xE0)))
     return null
   return readSourceBuffer(source)
+}
+
+/** Whether an Ogg file's first page opens with this text: its codec's signature. */
+function firstOggPacketStartsWith(bytes: Uint8Array, text: string): boolean {
+  if (bytes.length < 27 || !isOggMagic(bytes))
+    return false
+  const start = 27 + bytes[26]
+  return startsWithText(bytes.subarray(start), text)
 }
 
 /** Ogg starts every page with "OggS"; the sniff is needed before @ts-audio/opus is loaded. */

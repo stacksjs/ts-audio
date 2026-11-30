@@ -10,7 +10,7 @@ Read and written by the format packages. There is no ffmpeg behind any of them.
 | WAV / RF64 | `.wav` | yes | yes, switching to RF64 past 4 GB |
 | AAC (ADTS) | `.aac` | yes | yes |
 | FLAC | `.flac` | yes, with Vorbis comments and pictures | yes |
-| Ogg | `.ogg`, `.opus` | yes, Vorbis and Opus | yes |
+| Ogg | `.ogg`, `.opus`, `.oga` | yes: Vorbis, Opus and FLAC, with Vorbis comments and pictures | yes, the same three |
 
 Writing means packaging packets into a container. It does not mean encoding —
 see [Conversion](./audio-conversion.md).

@@ -68,8 +68,15 @@ export {
 } from './audio-samples'
 // Tag writers
 export {
+  encodeFlacPicture,
   encodeRiffInfo,
   encodeVorbisComment,
+  parseFlacPicture,
+  parseVorbisCommentBody,
+  PICTURE_FRONT_COVER,
+  PICTURE_OTHER,
+  PICTURE_TYPES,
+  vorbisCommentToMetadata,
   formatReplayGain,
   formatReplayPeak,
   hasVorbisComments,
@@ -77,6 +84,7 @@ export {
   TAG_VENDOR,
   tagYear,
 } from './tags'
+export type { VorbisCommentOptions } from './tags'
 export type { DecodeAudioOptions, DecodeAudioPacketsOptions, DecodeAudioToWavOptions, DecodedWav } from './audio-decode'
 export {
   canDecodeAudioCodec,

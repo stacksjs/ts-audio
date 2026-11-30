@@ -3,8 +3,8 @@
  * Implements FLAC format demuxing/muxing with metadata support
  */
 
-import type { Source, Target, AudioTrack, EncodedPacket, AudioMetadata, FlacStreamInfo, FlacPicture, VorbisComment, AudioCodec } from '@ts-audio/core'
-import { InputFormat, OutputFormat, Demuxer, Muxer, Reader } from '@ts-audio/core'
+import type { Source, Target, AudioTrack, EncodedPacket, FlacStreamInfo, FlacPicture, VorbisComment, AudioCodec } from '@ts-audio/core'
+import { InputFormat, OutputFormat, Demuxer, Muxer, Reader, parseFlacPicture as parsePicture, parseVorbisCommentBody as parseVorbisComment, PICTURE_TYPES, vorbisCommentToMetadata } from '@ts-audio/core'
 import { parseFlacFrameHeader, parseFlacStreamInfo } from './flac-decoder'
 import { readFlacFrames, streamInfoFromDescription } from './flac-audio'
 import { flacMetadataSection } from './flac-tags'
@@ -21,14 +21,6 @@ const BLOCK_VORBIS_COMMENT = 4
 const BLOCK_CUESHEET = 5
 const BLOCK_PICTURE = 6
 
-// Picture types
-const PICTURE_TYPES = [
-  'Other', 'File icon', 'Other file icon', 'Front cover', 'Back cover',
-  'Leaflet', 'Media', 'Lead artist', 'Artist', 'Conductor', 'Band/Orchestra',
-  'Composer', 'Lyricist', 'Recording Location', 'During recording', 'During performance',
-  'Movie/video screen capture', 'A bright coloured fish', 'Illustration', 'Band/artist logotype',
-  'Publisher/Studio logotype',
-] as const
 
 interface MetadataBlock {
   type: number
@@ -50,161 +42,6 @@ interface FlacFrame {
 function parseStreamInfo(data: Uint8Array): FlacStreamInfo {
   return parseFlacStreamInfo(data)
 }
-
-function parseVorbisComment(data: Uint8Array): VorbisComment {
-  const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
-  let pos = 0
-
-  // Vendor string
-  const vendorLength = view.getUint32(pos, true)
-  pos += 4
-  const vendor = new TextDecoder().decode(data.subarray(pos, pos + vendorLength))
-  pos += vendorLength
-
-  // Comment count
-  const commentCount = view.getUint32(pos, true)
-  pos += 4
-
-  const comments: Record<string, string[]> = {}
-
-  for (let i = 0; i < commentCount; i++) {
-    const length = view.getUint32(pos, true)
-    pos += 4
-    const comment = new TextDecoder().decode(data.subarray(pos, pos + length))
-    pos += length
-
-    const eqIndex = comment.indexOf('=')
-    if (eqIndex > 0) {
-      const key = comment.substring(0, eqIndex).toUpperCase()
-      const value = comment.substring(eqIndex + 1)
-      if (!comments[key]) comments[key] = []
-      comments[key].push(value)
-    }
-  }
-
-  return { vendor, comments }
-}
-
-function parsePicture(data: Uint8Array): FlacPicture {
-  const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
-  let pos = 0
-
-  const type = view.getUint32(pos, false)
-  pos += 4
-
-  const mimeLength = view.getUint32(pos, false)
-  pos += 4
-  const mimeType = new TextDecoder().decode(data.subarray(pos, pos + mimeLength))
-  pos += mimeLength
-
-  const descLength = view.getUint32(pos, false)
-  pos += 4
-  const description = new TextDecoder().decode(data.subarray(pos, pos + descLength))
-  pos += descLength
-
-  const width = view.getUint32(pos, false)
-  pos += 4
-  const height = view.getUint32(pos, false)
-  pos += 4
-  const colorDepth = view.getUint32(pos, false)
-  pos += 4
-  const colorCount = view.getUint32(pos, false)
-  pos += 4
-
-  const pictureLength = view.getUint32(pos, false)
-  pos += 4
-  const pictureData = data.subarray(pos, pos + pictureLength)
-
-  return {
-    type,
-    mimeType,
-    description,
-    width,
-    height,
-    colorDepth,
-    colorCount,
-    data: pictureData,
-  }
-}
-
-function vorbisCommentToMetadata(vc: VorbisComment): AudioMetadata {
-  const metadata: AudioMetadata = {}
-  const get = (key: string) => vc.comments[key]?.[0]
-
-  if (get('TITLE')) metadata.title = get('TITLE')
-  if (get('ARTIST')) metadata.artist = get('ARTIST')
-  if (get('ALBUM')) metadata.album = get('ALBUM')
-  if (get('ALBUMARTIST')) metadata.albumArtist = get('ALBUMARTIST')
-  if (get('COMPOSER')) metadata.composer = get('COMPOSER')
-  if (get('GENRE')) metadata.genre = get('GENRE')
-  if (get('DATE')) {
-    const year = Number.parseInt(get('DATE')!.substring(0, 4), 10)
-    if (!Number.isNaN(year)) metadata.year = year
-    metadata.date = get('DATE')
-  }
-  if (get('TRACKNUMBER')) {
-    metadata.trackNumber = Number.parseInt(get('TRACKNUMBER')!, 10)
-  }
-  if (get('TRACKTOTAL') || get('TOTALTRACKS')) {
-    metadata.trackTotal = Number.parseInt(get('TRACKTOTAL') ?? get('TOTALTRACKS')!, 10)
-  }
-  if (get('DISCNUMBER')) {
-    metadata.discNumber = Number.parseInt(get('DISCNUMBER')!, 10)
-  }
-  if (get('DISCTOTAL') || get('TOTALDISCS')) {
-    metadata.discTotal = Number.parseInt(get('DISCTOTAL') ?? get('TOTALDISCS')!, 10)
-  }
-  if (get('COMMENT') || get('DESCRIPTION')) {
-    metadata.comment = get('COMMENT') ?? get('DESCRIPTION')
-  }
-  if (get('COPYRIGHT')) metadata.copyright = get('COPYRIGHT')
-  if (get('ENCODEDBY')) metadata.encodedBy = get('ENCODEDBY')
-  if (get('ENCODER')) metadata.encoder = get('ENCODER')
-  if (get('ISRC')) metadata.isrc = get('ISRC')
-  if (get('BPM')) {
-    const bpm = Number.parseInt(get('BPM')!, 10)
-    if (!Number.isNaN(bpm)) metadata.bpm = bpm
-  }
-  if (get('LYRICS') || get('UNSYNCEDLYRICS')) {
-    metadata.lyrics = get('LYRICS') ?? get('UNSYNCEDLYRICS')
-  }
-
-  // Replay gain
-  if (get('REPLAYGAIN_TRACK_GAIN') || get('REPLAYGAIN_ALBUM_GAIN')) {
-    metadata.replayGain = {}
-    if (get('REPLAYGAIN_TRACK_GAIN')) {
-      metadata.replayGain.trackGain = Number.parseFloat(get('REPLAYGAIN_TRACK_GAIN')!.replace(' dB', ''))
-    }
-    if (get('REPLAYGAIN_TRACK_PEAK')) {
-      metadata.replayGain.trackPeak = Number.parseFloat(get('REPLAYGAIN_TRACK_PEAK')!)
-    }
-    if (get('REPLAYGAIN_ALBUM_GAIN')) {
-      metadata.replayGain.albumGain = Number.parseFloat(get('REPLAYGAIN_ALBUM_GAIN')!.replace(' dB', ''))
-    }
-    if (get('REPLAYGAIN_ALBUM_PEAK')) {
-      metadata.replayGain.albumPeak = Number.parseFloat(get('REPLAYGAIN_ALBUM_PEAK')!)
-    }
-  }
-
-  // Anything else is kept rather than dropped, so a copy carries it across.
-  for (const [key, values] of Object.entries(vc.comments)) {
-    if (KNOWN_COMMENTS.has(key) || values.length === 0)
-      continue
-    metadata.custom ??= {}
-    metadata.custom[key] = values[0]
-  }
-
-  return metadata
-}
-
-/** The comment names vorbisCommentToMetadata maps to fields of its own. */
-const KNOWN_COMMENTS = new Set([
-  'TITLE', 'ARTIST', 'ALBUM', 'ALBUMARTIST', 'COMPOSER', 'GENRE', 'DATE',
-  'TRACKNUMBER', 'TRACKTOTAL', 'TOTALTRACKS', 'DISCNUMBER', 'DISCTOTAL', 'TOTALDISCS',
-  'COMMENT', 'DESCRIPTION', 'COPYRIGHT', 'ENCODEDBY', 'ENCODER', 'ISRC', 'BPM',
-  'LYRICS', 'UNSYNCEDLYRICS', 'REPLAYGAIN_TRACK_GAIN', 'REPLAYGAIN_TRACK_PEAK',
-  'REPLAYGAIN_ALBUM_GAIN', 'REPLAYGAIN_ALBUM_PEAK',
-])
 
 export class FlacDemuxer extends Demuxer {
   private streamInfo: FlacStreamInfo | null = null

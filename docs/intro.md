@@ -54,7 +54,7 @@ file needs one — so reading a WAV never loads an Opus decoder.
 @ts-audio/opus     Opus decoder (SILK, CELT, hybrid)
 @ts-audio/flac     FLAC metadata, frames, lossless decoder
 @ts-audio/vorbis   Vorbis I decoder
-@ts-audio/ogg      The Ogg container, shared by Vorbis and Opus
+@ts-audio/ogg      Ogg Opus, Vorbis and FLAC, read and written
 @ts-audio/wav      WAV and RF64
 ```
 

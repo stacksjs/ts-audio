@@ -1,30 +1,27 @@
 /**
- * OGG container codec package for ts-audio
- * Supports Vorbis, Opus, and FLAC codecs within OGG container
+ * Ogg for ts-audio: Opus, Vorbis and FLAC in Ogg, read and written.
+ *
+ * The mappings are RFC 7845 (Opus), the Vorbis I specification's Ogg section,
+ * and Xiph's Ogg FLAC mapping. Each puts its headers on pages of their own,
+ * then the audio, with every page stamped by the sample count at the end of
+ * the last packet that ends on it.
  */
 
-import type { Source, Target, AudioTrack, EncodedPacket, AudioMetadata, AudioCodec, VorbisComment } from '@ts-audio/core'
-import { InputFormat, OutputFormat, Demuxer, Muxer, Reader } from '@ts-audio/core'
+import type { AudioCodec, AudioTrack, EncodedPacket, Source, Target, VorbisComment } from '@ts-audio/core'
+import { Demuxer, encodeFlacPicture, encodeVorbisComment, InputFormat, Muxer, OutputFormat, parseFlacPicture, parseVorbisCommentBody, PICTURE_FRONT_COVER, PICTURE_OTHER, PICTURE_TYPES, Reader, TAG_VENDOR, vorbisCommentToMetadata } from '@ts-audio/core'
+import { flacFrameBlockSize, makeOpusHead, opusPacketDurationSamples, parseOpusHead, VorbisSampleCounter, vorbisTiming, xiphLace, xiphUnlace } from './codec-timing'
+import type { OggPage } from './ogg-page'
+import { calculateOggCrc, concatenate, HEADER_TYPE_BOS, HEADER_TYPE_CONTINUATION, HEADER_TYPE_EOS, NO_GRANULE, OGG_MAGIC, OggPager, packetsOfStream, parseOggPage } from './ogg-page'
 
-// OGG page header magic
-const OGG_MAGIC = 0x4F676753 // "OggS"
+const utf8 = new TextEncoder()
 
-// Header type flags
-const HEADER_TYPE_CONTINUATION = 0x01
-const HEADER_TYPE_BOS = 0x02 // Beginning of stream
-const HEADER_TYPE_EOS = 0x04 // End of stream
-
-interface OggPage {
-  version: number
-  headerType: number
-  granulePosition: bigint
-  serialNumber: number
-  pageSequence: number
-  checksum: number
-  segmentCount: number
-  segmentTable: number[]
+interface OggPacket {
   data: Uint8Array
-  offset: number
+  /** In samples of the stream's clock, at the packet's start and end. */
+  start: number
+  end: number
+  timestamp: number
+  duration: number
 }
 
 interface OggStream {
@@ -32,238 +29,164 @@ interface OggStream {
   codec: AudioCodec
   sampleRate: number
   channels: number
-  packets: OggPacket[]
-  codecPrivate?: Uint8Array
+  bitDepth?: number
+  /** What a decoder is configured from: OpusHead, the three Vorbis headers laced, or FLAC's STREAMINFO. */
+  description: Uint8Array
   vorbisComment?: VorbisComment
-  pendingPacketParts: Uint8Array[]
-  nextTimestamp: number
+  preSkip: number
+  packets: OggPacket[]
+  /** Samples of audio, after pre-skip and end trimming. */
+  length: number
+  pictures: Uint8Array[]
 }
 
-interface OggPacket {
-  data: Uint8Array
-  granulePosition: bigint
-  timestamp: number
-  duration: number
+interface CodecHeader {
+  codec: AudioCodec
+  sampleRate: number
+  channels: number
+  bitDepth?: number
 }
 
-function concatenate(parts: Uint8Array[]): Uint8Array {
-  const output = new Uint8Array(parts.reduce((size, part) => size + part.byteLength, 0))
-  let offset = 0
-  for (const part of parts) {
-    output.set(part, offset)
-    offset += part.byteLength
+/** The codec a stream's first packet announces. */
+function detectCodec(data: Uint8Array): CodecHeader | null {
+  if (data.length >= 30 && data[0] === 0x01 && String.fromCharCode(...data.subarray(1, 7)) === 'vorbis') {
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
+    return { codec: 'vorbis', sampleRate: view.getUint32(12, true), channels: data[11] }
   }
-  return output
-}
-
-const OPUS_FRAME_SAMPLES = [
-  480, 960, 1920, 2880,
-  480, 960, 1920, 2880,
-  480, 960, 1920, 2880,
-  480, 960,
-  480, 960,
-  120, 240, 480, 960,
-  120, 240, 480, 960,
-  120, 240, 480, 960,
-  120, 240, 480, 960,
-]
-
-/** Return an Opus packet duration in its fixed 48 kHz clock. */
-export function opusPacketDurationSamples(packet: Uint8Array): number {
-  if (packet.byteLength === 0) throw new TypeError('Opus packet cannot be empty')
-  const code = packet[0] & 0b11
-  const frameCount = code === 0
-    ? 1
-    : code === 1 || code === 2
-      ? 2
-      : packet.byteLength > 1
-        ? packet[1] & 0b11_1111
-        : 0
-  if (frameCount === 0) throw new TypeError('Opus code 3 packet is missing a frame count')
-  const duration = OPUS_FRAME_SAMPLES[packet[0] >> 3] * frameCount
-  if (duration > 5760) throw new TypeError('Opus packet duration cannot exceed 120 ms')
-  return duration
-}
-
-function parseOggPage(data: Uint8Array, offset: number): OggPage | null {
-  if (offset + 27 > data.length) return null
-
-  const view = new DataView(data.buffer, data.byteOffset + offset, data.byteLength - offset)
-
-  // Check magic
-  const magic = view.getUint32(0, false)
-  if (magic !== OGG_MAGIC) return null
-
-  const version = view.getUint8(4)
-  const headerType = view.getUint8(5)
-  const granulePosition = view.getBigInt64(6, true)
-  const serialNumber = view.getUint32(14, true)
-  const pageSequence = view.getUint32(18, true)
-  const checksum = view.getUint32(22, true)
-  const segmentCount = view.getUint8(26)
-
-  if (offset + 27 + segmentCount > data.length) return null
-
-  const segmentTable: number[] = []
-  let totalSize = 0
-  for (let i = 0; i < segmentCount; i++) {
-    const size = data[offset + 27 + i]
-    segmentTable.push(size)
-    totalSize += size
-  }
-
-  const dataStart = offset + 27 + segmentCount
-  if (dataStart + totalSize > data.length) return null
-
-  return {
-    version,
-    headerType,
-    granulePosition,
-    serialNumber,
-    pageSequence,
-    checksum,
-    segmentCount,
-    segmentTable,
-    data: data.subarray(dataStart, dataStart + totalSize),
-    offset,
-  }
-}
-
-function detectCodec(data: Uint8Array): { codec: AudioCodec, sampleRate: number, channels: number } | null {
-  // Check for Vorbis
-  if (data.length >= 8 && data[0] === 0x01 && String.fromCharCode(...data.subarray(1, 7)) === 'vorbis') {
-    if (data.length >= 30) {
-      const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
-      const channels = view.getUint8(11)
-      const sampleRate = view.getUint32(12, true)
-      return { codec: 'vorbis', sampleRate, channels }
+  const head = parseOpusHead(data)
+  if (head)
+    // Opus always runs at 48 kHz; the input rate is only informational.
+    return { codec: 'opus', sampleRate: 48000, channels: head.channels }
+  if (data.length >= 51 && data[0] === 0x7F && String.fromCharCode(...data.subarray(1, 5)) === 'FLAC') {
+    const info = data.subarray(17, 51)
+    return {
+      codec: 'flac',
+      sampleRate: (info[10] << 12) | (info[11] << 4) | (info[12] >> 4),
+      channels: ((info[12] >> 1) & 0x07) + 1,
+      bitDepth: (((info[12] & 1) << 4) | (info[13] >> 4)) + 1,
     }
   }
-
-  // Check for Opus
-  if (data.length >= 8 && String.fromCharCode(...data.subarray(0, 8)) === 'OpusHead') {
-    if (data.length >= 12) {
-      const channels = data[9]
-      // Opus always uses 48000 Hz internally
-      const sampleRate = 48000
-      return { codec: 'opus', sampleRate, channels }
-    }
-  }
-
-  // Check for FLAC in OGG
-  if (data.length >= 5 && data[0] === 0x7F && String.fromCharCode(...data.subarray(1, 5)) === 'FLAC') {
-    // Would need more parsing for sample rate/channels
-    return { codec: 'flac', sampleRate: 44100, channels: 2 }
-  }
-
   return null
 }
 
+/** A comment header packet -- Vorbis's or Opus's -- as its comments. */
 function parseVorbisComment(data: Uint8Array): VorbisComment | null {
-  // Check for Vorbis comment header
-  if (data.length < 7 || data[0] !== 0x03 || String.fromCharCode(...data.subarray(1, 7)) !== 'vorbis') {
-    // Check for Opus tags
-    if (data.length < 8 || String.fromCharCode(...data.subarray(0, 8)) !== 'OpusTags') {
+  if (data.length >= 7 && data[0] === 0x03 && String.fromCharCode(...data.subarray(1, 7)) === 'vorbis')
+    return parseVorbisCommentBody(data.subarray(7))
+  if (data.length >= 8 && String.fromCharCode(...data.subarray(0, 8)) === 'OpusTags')
+    return parseVorbisCommentBody(data.subarray(8))
+  return null
+}
+
+/**
+ * Splits a stream's packets into its headers and its audio, and reads what
+ * the headers say.
+ */
+function readStream(serialNumber: number, pages: OggPage[]): OggStream | null {
+  const packets = packetsOfStream(pages)
+  if (packets.length === 0)
+    return null
+  const info = detectCodec(packets[0].data)
+  if (!info)
+    return null
+
+  let headerCount: number
+  let description: Uint8Array
+  let vorbisComment: VorbisComment | undefined
+  let preSkip = 0
+  let samplesOf: (packet: Uint8Array) => number
+  /** Ogg FLAC's PICTURE blocks; the other mappings put pictures among the comments. */
+  const pictures: Uint8Array[] = []
+
+  if (info.codec === 'opus') {
+    headerCount = 2
+    description = packets[0].data
+    preSkip = parseOpusHead(description)!.preSkip
+    vorbisComment = packets[1] ? parseVorbisComment(packets[1].data) ?? undefined : undefined
+    samplesOf = opusPacketDurationSamples
+  }
+  else if (info.codec === 'vorbis') {
+    headerCount = 3
+    if (packets.length < 3)
       return null
-    }
-    data = data.subarray(8)
+    description = xiphLace(packets.slice(0, 3).map(packet => packet.data))
+    vorbisComment = parseVorbisComment(packets[1].data) ?? undefined
+    const timing = vorbisTiming(packets[0].data, packets[2].data)
+    if (!timing)
+      throw new Error('The Vorbis setup header\'s modes could not be read, so the packets cannot be timed')
+    const counter = new VorbisSampleCounter(timing)
+    samplesOf = packet => counter.next(packet)
   }
   else {
-    data = data.subarray(7)
+    // The first packet says how many header packets follow it, but the
+    // count is not to be trusted -- flac 1.4 says 3 and writes 2 -- so the
+    // headers run until the first frame. A frame opens with a sync code no
+    // metadata block can start with.
+    headerCount = 1
+    while (headerCount < packets.length) {
+      const packet = packets[headerCount].data
+      if (flacFrameBlockSize(packet) > 0)
+        break
+      if ((packet[0] & 0x7F) === 4)
+        vorbisComment = parseVorbisCommentBody(packet.subarray(4))
+      else if ((packet[0] & 0x7F) === 6)
+        pictures.push(packet.subarray(4))
+      headerCount++
+    }
+    // "fLaC" and STREAMINFO, marked as the last block.
+    description = packets[0].data.slice(9, 51)
+    description[4] |= 0x80
+    samplesOf = flacFrameBlockSize
   }
 
-  if (data.length < 4) return null
+  const audio = packets.slice(headerCount)
+  const counts = audio.map(packet => samplesOf(packet.data))
 
-  const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
-  let pos = 0
-
-  // Vendor string
-  const vendorLength = view.getUint32(pos, true)
-  pos += 4
-  if (pos + vendorLength > data.length) return null
-  const vendor = new TextDecoder().decode(data.subarray(pos, pos + vendorLength))
-  pos += vendorLength
-
-  // Comment count
-  if (pos + 4 > data.length) return null
-  const commentCount = view.getUint32(pos, true)
-  pos += 4
-
-  const comments: Record<string, string[]> = {}
-
-  for (let i = 0; i < commentCount; i++) {
-    if (pos + 4 > data.length) break
-    const length = view.getUint32(pos, true)
-    pos += 4
-    if (pos + length > data.length) break
-
-    const comment = new TextDecoder().decode(data.subarray(pos, pos + length))
-    pos += length
-
-    const eqIndex = comment.indexOf('=')
-    if (eqIndex > 0) {
-      const key = comment.substring(0, eqIndex).toUpperCase()
-      const value = comment.substring(eqIndex + 1)
-      if (!comments[key]) comments[key] = []
-      comments[key].push(value)
+  // Place the packets: the first page stamp says where the counting starts --
+  // a stream cut from the middle of another starts past zero. The last page's
+  // stamp says where it ends instead, short of the packets when the end is
+  // trimmed, so a stream all on one page starts at zero.
+  let base = 0
+  let running = 0
+  for (let i = 0; i < audio.length; i++) {
+    running += counts[i]
+    if (audio[i].pageIndex === pages.length - 1)
+      break
+    if (audio[i].pageGranule !== null) {
+      base = Number(audio[i].pageGranule) - running
+      break
     }
   }
+  const lastPage = pages[pages.length - 1]
+  const finalGranule = lastPage.granulePosition !== NO_GRANULE ? Number(lastPage.granulePosition) : null
 
-  return { vendor, comments }
-}
+  const rate = info.sampleRate
+  const out: OggPacket[] = []
+  let at = base
+  audio.forEach((packet, i) => {
+    let end = at + counts[i]
+    // The last page's stamp can fall short of the last packet's end; the
+    // difference is padding the encoder asks the decoder to drop.
+    if (i === audio.length - 1 && finalGranule !== null && finalGranule < end)
+      end = Math.max(at, finalGranule)
+    out.push({ data: packet.data, start: at, end, timestamp: at / rate, duration: (end - at) / rate })
+    at = end
+  })
+  const length = Math.max(0, (finalGranule ?? at) - base - preSkip)
 
-function vorbisCommentToMetadata(vc: VorbisComment): AudioMetadata {
-  const metadata: AudioMetadata = {}
-  const get = (key: string) => vc.comments[key]?.[0]
-
-  if (get('TITLE')) metadata.title = get('TITLE')
-  if (get('ARTIST')) metadata.artist = get('ARTIST')
-  if (get('ALBUM')) metadata.album = get('ALBUM')
-  if (get('ALBUMARTIST')) metadata.albumArtist = get('ALBUMARTIST')
-  if (get('COMPOSER')) metadata.composer = get('COMPOSER')
-  if (get('GENRE')) metadata.genre = get('GENRE')
-  if (get('DATE')) {
-    const year = Number.parseInt(get('DATE')!.substring(0, 4), 10)
-    if (!Number.isNaN(year)) metadata.year = year
-    metadata.date = get('DATE')
+  return {
+    serialNumber,
+    codec: info.codec,
+    sampleRate: rate,
+    channels: info.channels,
+    bitDepth: info.bitDepth,
+    description,
+    vorbisComment,
+    preSkip,
+    packets: out,
+    length,
+    pictures,
   }
-  if (get('TRACKNUMBER')) {
-    metadata.trackNumber = Number.parseInt(get('TRACKNUMBER')!, 10)
-  }
-  if (get('TRACKTOTAL') || get('TOTALTRACKS')) {
-    metadata.trackTotal = Number.parseInt(get('TRACKTOTAL') ?? get('TOTALTRACKS')!, 10)
-  }
-  if (get('DISCNUMBER')) {
-    metadata.discNumber = Number.parseInt(get('DISCNUMBER')!, 10)
-  }
-  if (get('COMMENT') || get('DESCRIPTION')) {
-    metadata.comment = get('COMMENT') ?? get('DESCRIPTION')
-  }
-
-  return metadata
-}
-
-// OGG CRC-32 lookup table
-function createOggCrcTable(): Uint32Array {
-  const table = new Uint32Array(256)
-  for (let i = 0; i < 256; i++) {
-    let r = i << 24
-    for (let j = 0; j < 8; j++) {
-      r = (r & 0x80000000) ? ((r << 1) ^ 0x04C11DB7) : (r << 1)
-    }
-    table[i] = r >>> 0
-  }
-  return table
-}
-
-const OGG_CRC_TABLE = createOggCrcTable()
-
-function calculateOggCrc(data: Uint8Array): number {
-  let crc = 0
-  for (let i = 0; i < data.length; i++) {
-    crc = ((crc << 8) ^ OGG_CRC_TABLE[(crc >>> 24) ^ data[i]]) >>> 0
-  }
-  return crc
 }
 
 export class OggDemuxer extends Demuxer {
@@ -279,15 +202,15 @@ export class OggDemuxer extends Demuxer {
   get mimeType(): string {
     if (this.primaryStream?.codec === 'opus') return 'audio/ogg; codecs=opus'
     if (this.primaryStream?.codec === 'vorbis') return 'audio/ogg; codecs=vorbis'
+    if (this.primaryStream?.codec === 'flac') return 'audio/ogg; codecs=flac'
     return 'audio/ogg'
   }
 
   async init(): Promise<void> {
     return this.initOnce(async () => {
-
       await this.scanPages()
-      await this.buildStreams()
-      await this.buildTrack()
+      this.buildStreams()
+      this.buildTrack()
     })
   }
 
@@ -301,9 +224,8 @@ export class OggDemuxer extends Demuxer {
       const headerData = await this.reader.readBytes(27)
       if (!headerData) break
 
-      // Check magic
-      if (headerData[0] !== 0x4F || headerData[1] !== 0x67 ||
-          headerData[2] !== 0x67 || headerData[3] !== 0x53) {
+      if (headerData[0] !== 0x4F || headerData[1] !== 0x67
+        || headerData[2] !== 0x67 || headerData[3] !== 0x53) {
         this.reader.position = pos + 1
         continue
       }
@@ -313,14 +235,12 @@ export class OggDemuxer extends Demuxer {
       if (!segmentTable) break
 
       let dataSize = 0
-      for (let i = 0; i < segmentCount; i++) {
+      for (let i = 0; i < segmentCount; i++)
         dataSize += segmentTable[i]
-      }
 
       const pageData = await this.reader.readBytes(dataSize)
       if (!pageData) break
 
-      // Reconstruct full page for parsing
       const fullPage = new Uint8Array(27 + segmentCount + dataSize)
       fullPage.set(headerData, 0)
       fullPage.set(segmentTable, 27)
@@ -334,65 +254,25 @@ export class OggDemuxer extends Demuxer {
     }
   }
 
-  private async buildStreams(): Promise<void> {
+  private buildStreams(): void {
+    const bySerial = new Map<number, OggPage[]>()
     for (const page of this.pages) {
-      let stream = this.streams.get(page.serialNumber)
-
-      if (!stream) {
-        // First page of a stream - detect codec
-        const codecInfo = detectCodec(page.data)
-        if (codecInfo) {
-          stream = {
-            serialNumber: page.serialNumber,
-            codec: codecInfo.codec,
-            sampleRate: codecInfo.sampleRate,
-            channels: codecInfo.channels,
-            packets: [],
-            codecPrivate: page.data,
-            pendingPacketParts: [],
-            nextTimestamp: 0,
-          }
-          this.streams.set(page.serialNumber, stream)
-        }
-        continue
-      }
-
-      let offset = 0
-      for (const segmentSize of page.segmentTable) {
-        stream.pendingPacketParts.push(page.data.subarray(offset, offset + segmentSize))
-        offset += segmentSize
-        if (segmentSize === 255) continue
-
-        const packetData = concatenate(stream.pendingPacketParts)
-        stream.pendingPacketParts = []
-        if (!stream.vorbisComment) {
-          const comment = parseVorbisComment(packetData)
-          if (comment) {
-            stream.vorbisComment = comment
-            continue
-          }
-        }
-        const duration = stream.codec === 'opus'
-          ? opusPacketDurationSamples(packetData) / 48000
-          : 1024 / stream.sampleRate
-        stream.packets.push({
-          data: packetData,
-          granulePosition: page.granulePosition,
-          timestamp: stream.nextTimestamp,
-          duration,
-        })
-        stream.nextTimestamp += duration
-      }
+      const list = bySerial.get(page.serialNumber)
+      if (list) list.push(page)
+      else bySerial.set(page.serialNumber, [page])
     }
-
-    // Select primary stream
-    if (this.streams.size > 0) {
-      this.primaryStream = this.streams.values().next().value ?? null
+    for (const [serial, pages] of bySerial) {
+      const stream = readStream(serial, pages)
+      if (stream) {
+        this.streams.set(serial, stream)
+        this.primaryStream ??= stream
+      }
     }
   }
 
-  private async buildTrack(): Promise<void> {
-    if (!this.primaryStream) {
+  private buildTrack(): void {
+    const stream = this.primaryStream
+    if (!stream) {
       this._tracks = []
       this._duration = 0
       this._metadata = {}
@@ -403,33 +283,36 @@ export class OggDemuxer extends Demuxer {
       type: 'audio',
       id: 1,
       index: 0,
-      codec: this.primaryStream.codec,
-      sampleRate: this.primaryStream.sampleRate,
-      channels: this.primaryStream.channels,
+      codec: stream.codec,
+      sampleRate: stream.sampleRate,
+      channels: stream.channels,
+      bitDepth: stream.bitDepth,
       isDefault: true,
-      codecDescription: this.primaryStream.codecPrivate,
+      codecDescription: stream.description,
     }
-
     this._tracks = [track]
-
-    // Calculate duration from last packet
-    const lastPacket = this.primaryStream.packets[this.primaryStream.packets.length - 1]
-    this._duration = lastPacket ? lastPacket.timestamp + lastPacket.duration : 0
-
-    // Convert Vorbis comments to metadata
-    this._metadata = this.primaryStream.vorbisComment
-      ? vorbisCommentToMetadata(this.primaryStream.vorbisComment)
-      : {}
+    this._duration = stream.length / stream.sampleRate
+    const metadata = stream.vorbisComment ? vorbisCommentToMetadata(stream.vorbisComment) : {}
+    for (const block of stream.pictures) {
+      try {
+        const picture = parseFlacPicture(block)
+        ;(metadata.coverArt ??= []).push({
+          data: picture.data,
+          mimeType: picture.mimeType,
+          description: picture.description || PICTURE_TYPES[picture.type] || 'Unknown',
+        })
+      }
+      catch {
+        // A malformed picture is skipped; the tags still stand.
+      }
+    }
+    this._metadata = metadata
   }
 
   async readPacket(trackId: number): Promise<EncodedPacket | null> {
-    if (trackId !== 1 || !this.primaryStream || this.currentPacketIndex >= this.primaryStream.packets.length) {
+    if (trackId !== 1 || !this.primaryStream || this.currentPacketIndex >= this.primaryStream.packets.length)
       return null
-    }
-
-    const packet = this.primaryStream.packets[this.currentPacketIndex]
-    this.currentPacketIndex++
-
+    const packet = this.primaryStream.packets[this.currentPacketIndex++]
     return {
       data: packet.data,
       timestamp: packet.timestamp,
@@ -441,7 +324,6 @@ export class OggDemuxer extends Demuxer {
 
   async seek(timeInSeconds: number): Promise<void> {
     if (!this.primaryStream) return
-
     for (let i = 0; i < this.primaryStream.packets.length; i++) {
       if (this.primaryStream.packets[i].timestamp >= timeInSeconds) {
         this.currentPacketIndex = Math.max(0, i - 1)
@@ -452,21 +334,22 @@ export class OggDemuxer extends Demuxer {
   }
 }
 
+/** A fixed serial number, so the same input gives the same bytes. */
+const SERIAL_NUMBER = 0x54534155 // "TSAU"
+
 export class OggMuxer extends Muxer {
   private packets: EncodedPacket[] = []
-  private serialNumber = Math.floor(Math.random() * 0xFFFFFFFF)
-  private pageSequence = 0
   private codec: AudioCodec = 'opus'
   private sampleRate = 48000
   private channels = 2
-  private codecPrivate: Uint8Array | null = null
+  private description: Uint8Array | null = null
 
   get formatName(): string {
     return 'ogg'
   }
 
   get mimeType(): string {
-    return this.codec === 'opus' ? 'audio/ogg; codecs=opus' : 'audio/ogg; codecs=vorbis'
+    return `audio/ogg; codecs=${this.codec}`
   }
 
   protected onTrackAdded(track: { type: string, config: { codec: AudioCodec, sampleRate: number, channels: number, codecDescription?: Uint8Array } }): void {
@@ -474,70 +357,161 @@ export class OggMuxer extends Muxer {
       this.codec = track.config.codec
       this.sampleRate = track.config.sampleRate
       this.channels = track.config.channels
-      this.codecPrivate = track.config.codecDescription ?? null
+      this.description = track.config.codecDescription ?? null
     }
   }
 
-  protected async writeHeader(): Promise<void> {}
+  protected async writeHeader(): Promise<void> {
+    // The headers carry the tags, so everything is written at the end.
+  }
 
   protected async writeAudioPacket(_track: unknown, packet: EncodedPacket): Promise<void> {
     this.packets.push(packet)
   }
 
   protected async writeTrailer(): Promise<void> {
-    // Write codec header page
-    if (this.codecPrivate) {
-      await this.writePage(this.codecPrivate, 0n, HEADER_TYPE_BOS)
+    const pager = new OggPager(SERIAL_NUMBER)
+    let samplesOf: (packet: Uint8Array) => number
+    let rate = this.sampleRate
+
+    if (this.codec === 'opus') {
+      const head = this.description && parseOpusHead(this.description)
+        ? this.description
+        : makeOpusHead(this.channels, this.sampleRate)
+      rate = 48000
+      pager.add(head, 0n, true)
+      pager.add(concatenate([utf8.encode('OpusTags'), encodeVorbisComment(this.metadata, TAG_VENDOR, { pictures: true })]), 0n, true)
+      samplesOf = opusPacketDurationSamples
+    }
+    else if (this.codec === 'vorbis') {
+      const headers = this.description ? xiphUnlace(this.description) : null
+      if (!headers || headers.length !== 3 || headers[0][0] !== 1 || headers[2][0] !== 5)
+        throw new Error('A Vorbis track needs its three headers as the track description, laced as Matroska and WebCodecs lace them')
+      const timing = vorbisTiming(headers[0], headers[2])
+      if (!timing)
+        throw new Error('The Vorbis setup header\'s modes could not be read, so the packets cannot be timed')
+      const comment = concatenate([
+        new Uint8Array([0x03, 0x76, 0x6F, 0x72, 0x62, 0x69, 0x73]), // 3, "vorbis"
+        encodeVorbisComment(this.metadata, TAG_VENDOR, { pictures: true }),
+        new Uint8Array([0x01]), // framing bit
+      ])
+      pager.add(headers[0], 0n, true)
+      pager.add(comment, 0n)
+      pager.add(headers[2], 0n, true)
+      const counter = new VorbisSampleCounter(timing)
+      samplesOf = packet => counter.next(packet)
+    }
+    else if (this.codec === 'flac') {
+      for (const header of this.flacHeaders())
+        pager.add(header.packet, 0n, header.flush)
+      samplesOf = (packet) => {
+        const samples = flacFrameBlockSize(packet)
+        if (!samples)
+          throw new Error('A FLAC packet is not a FLAC frame')
+        return samples
+      }
+    }
+    else {
+      throw new Error(`Ogg carries Opus, Vorbis and FLAC, not ${this.codec}`)
     }
 
-    // Write audio data pages
-    let granulePosition = 0n
-    for (let i = 0; i < this.packets.length; i++) {
-      const isLast = i === this.packets.length - 1
-      const packet = this.packets[i]
-      const duration = this.codec === 'opus'
-        ? opusPacketDurationSamples(packet.data)
-        : packet.duration
-          ? Math.round(packet.duration * this.sampleRate)
-          : 1024
-      granulePosition += BigInt(duration)
-      await this.writePage(packet.data, granulePosition, isLast ? HEADER_TYPE_EOS : 0x00)
-    }
+    let granule = 0
+    this.packets.forEach((packet, i) => {
+      let samples = samplesOf(packet.data)
+      // A shorter stated duration on the last packet is end trimming, which
+      // Ogg expresses as a last stamp short of the full packet.
+      if (i === this.packets.length - 1 && packet.duration !== undefined) {
+        const stated = Math.round(packet.duration * rate)
+        if (stated >= 0 && stated < samples)
+          samples = stated
+      }
+      granule += samples
+      pager.add(packet.data, BigInt(granule))
+    })
+
+    for (const page of pager.finish())
+      await this.writer.writeBytes(page)
   }
 
-  private async writePage(data: Uint8Array, granulePosition: bigint, headerType: number): Promise<void> {
-    const segmentCount = Math.ceil(data.length / 255)
-    const segmentTable = new Uint8Array(segmentCount)
-
-    let remaining = data.length
-    for (let i = 0; i < segmentCount; i++) {
-      segmentTable[i] = Math.min(255, remaining)
-      remaining -= 255
+  /** The Ogg FLAC mapping's headers: a first packet with STREAMINFO, then the tags. */
+  private flacHeaders(): { packet: Uint8Array, flush: boolean }[] {
+    const info = flacStreamInfo(this.description)
+    if (!info)
+      throw new Error('A FLAC track needs its STREAMINFO as the track description')
+    const streamInfo = info.slice()
+    // Count what is actually here: the source's totals hold only if every
+    // frame came across, and its MD5 only then too.
+    let total = 0
+    let minBlock = Number.POSITIVE_INFINITY
+    let maxBlock = 0
+    let minFrame = Number.POSITIVE_INFINITY
+    let maxFrame = 0
+    this.packets.forEach((packet, i) => {
+      const size = flacFrameBlockSize(packet.data)
+      total += size
+      if (i < this.packets.length - 1)
+        minBlock = Math.min(minBlock, size)
+      maxBlock = Math.max(maxBlock, size)
+      minFrame = Math.min(minFrame, packet.data.length)
+      maxFrame = Math.max(maxFrame, packet.data.length)
+    })
+    if (!Number.isFinite(minBlock)) minBlock = maxBlock
+    if (!Number.isFinite(minFrame)) minFrame = 0
+    const view = new DataView(streamInfo.buffer)
+    const sourceTotal = (streamInfo[13] & 0x0F) * 2 ** 32 + view.getUint32(14, false)
+    view.setUint16(0, Math.max(16, minBlock), false)
+    view.setUint16(2, Math.max(16, maxBlock), false)
+    for (const [at, value] of [[4, minFrame], [7, maxFrame]] as const) {
+      streamInfo[at] = (value >> 16) & 0xFF
+      streamInfo[at + 1] = (value >> 8) & 0xFF
+      streamInfo[at + 2] = value & 0xFF
     }
+    streamInfo[13] = (streamInfo[13] & 0xF0) | (Math.floor(total / 2 ** 32) & 0x0F)
+    view.setUint32(14, total >>> 0, false)
+    if (sourceTotal !== total)
+      streamInfo.fill(0, 18, 34)
 
-    const pageSize = 27 + segmentCount + data.length
-    const page = new Uint8Array(pageSize)
-    const view = new DataView(page.buffer)
-
-    // Header
-    view.setUint32(0, OGG_MAGIC, false)
-    view.setUint8(4, 0) // version
-    view.setUint8(5, headerType)
-    view.setBigInt64(6, granulePosition, true)
-    view.setUint32(14, this.serialNumber, true)
-    view.setUint32(18, this.pageSequence++, true)
-    view.setUint32(22, 0, true) // checksum placeholder
-    view.setUint8(26, segmentCount)
-
-    page.set(segmentTable, 27)
-    page.set(data, 27 + segmentCount)
-
-    // Calculate and set checksum
-    const checksum = calculateOggCrc(page)
-    view.setUint32(22, checksum, true)
-
-    await this.writer.writeBytes(page)
+    const comment = encodeVorbisComment(this.metadata)
+    const block = (type: number, body: Uint8Array, last: boolean): Uint8Array => {
+      const out = new Uint8Array(4 + body.length)
+      out[0] = (last ? 0x80 : 0) | type
+      out[1] = (body.length >> 16) & 0xFF
+      out[2] = (body.length >> 8) & 0xFF
+      out[3] = body.length & 0xFF
+      out.set(body, 4)
+      return out
+    }
+    // libFLAC writes a comment block even when it is empty; so does this.
+    // Each further metadata block is a header packet of its own.
+    const art = this.metadata.coverArt ?? []
+    const blocks = [
+      block(4, comment, art.length === 0),
+      ...art.map((picture, i) => block(6, encodeFlacPicture(picture, i === 0 ? PICTURE_FRONT_COVER : PICTURE_OTHER), i === art.length - 1)),
+    ]
+    const first = concatenate([
+      new Uint8Array([0x7F, 0x46, 0x4C, 0x41, 0x43, 1, 0, blocks.length >> 8, blocks.length & 0xFF]), // 0x7F "FLAC", mapping 1.0, header count
+      new Uint8Array([0x66, 0x4C, 0x61, 0x43]), // "fLaC"
+      block(0, streamInfo, false),
+    ])
+    return [
+      { packet: first, flush: true },
+      ...blocks.map((packet, i) => ({ packet, flush: i === blocks.length - 1 })),
+    ]
   }
+}
+
+/** STREAMINFO's 34 bytes from any of the shapes a FLAC description comes in. */
+function flacStreamInfo(description: Uint8Array | null): Uint8Array | null {
+  if (!description)
+    return null
+  if (description.length === 34)
+    return description
+  let at = 0
+  if (description.length >= 4 && String.fromCharCode(...description.subarray(0, 4)) === 'fLaC')
+    at = 4
+  if (description.length >= at + 38 && (description[at] & 0x7F) === 0 && description[at + 3] === 34)
+    return description.subarray(at + 4, at + 38)
+  return null
 }
 
 export class OggInputFormat extends InputFormat {
@@ -571,7 +545,9 @@ export class OggOutputFormat extends OutputFormat {
 export const OGG: OggInputFormat = new OggInputFormat()
 export const OGG_OUTPUT: OggOutputFormat = new OggOutputFormat()
 
-// Export types and utilities
-export type { OggPage, OggStream, OggPacket }
-export { parseOggPage, detectCodec, parseVorbisComment, vorbisCommentToMetadata, calculateOggCrc }
-export { HEADER_TYPE_CONTINUATION, HEADER_TYPE_BOS, HEADER_TYPE_EOS }
+export type { OggPage, OggPacket, OggStream }
+export { calculateOggCrc, detectCodec, parseOggPage, parseVorbisComment, vorbisCommentToMetadata }
+export { HEADER_TYPE_BOS, HEADER_TYPE_CONTINUATION, HEADER_TYPE_EOS }
+export { OGG_MAGIC, oggPageCrcMatches, OggPager, packetsOfStream } from './ogg-page'
+export { flacFrameBlockSize, makeOpusHead, opusPacketDurationSamples, parseOpusHead, VorbisSampleCounter, vorbisModeBlockFlags, vorbisTiming, xiphLace, xiphUnlace } from './codec-timing'
+export type { OpusHeadInfo, VorbisTiming } from './codec-timing'

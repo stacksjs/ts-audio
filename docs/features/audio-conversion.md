@@ -45,7 +45,7 @@ await conversion.close()
 | WAV, FLAC | every sample kept | every sample kept |
 | MP3, AAC, Opus, Vorbis | the decoded audio | the decoded audio |
 | — | — | — |
-| MP3, AAC, Ogg | only by copying, from a source already in that codec | |
+| MP3, AAC, Ogg | only by copying, from a source already in that codec — for Ogg, Opus, Vorbis or FLAC, so a `.flac` can move into Ogg | |
 
 **Lossless to lossless keeps every sample**, at up to 24 bits. Every decoder here
 turns an integer into a float by dividing by 2^(bits − 1), and every encoder
@@ -97,8 +97,8 @@ cannot hold it.
 
 ## Known limits
 
-- **Tags come across to MP3, FLAC and WAV**, copied or re-encoded; WAV's INFO
-  chunk holds only some fields. Ogg and AAC outputs are untagged. See
+- **Tags come across to MP3, FLAC, Ogg and WAV**, copied or re-encoded; WAV's INFO
+  chunk holds only some fields. AAC outputs are untagged. See
   [Metadata](./metadata-handling.md#writing).
 - **A stream source cannot be re-encoded.** Re-encoding reads the source a second
   time, which a stream cannot be read for; read it into a buffer first. Copying

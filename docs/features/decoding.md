@@ -15,8 +15,9 @@ The result is planar: `channels` holds one `Float32Array` per channel, each
 sample between -1 and 1, at the file's own rate. Nothing is resampled or mixed
 unless you ask.
 
-MP3, Ogg (Vorbis or Opus) and WAV files are read directly. Everything else goes
-through the installed container readers, which are loaded on demand.
+MP3, Ogg Vorbis, Ogg Opus and WAV files are read directly. Everything else —
+FLAC in Ogg among it — goes through the installed container readers, which are
+loaded on demand.
 
 ### Options
 

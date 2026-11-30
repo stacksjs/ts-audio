@@ -4,7 +4,7 @@
  */
 
 import type { Source, Target, AudioTrack, EncodedPacket, AudioMetadata, ID3v1Tag, ID3v2Tag, ID3v2Frame, AudioCodec } from '@ts-audio/core'
-import { InputFormat, OutputFormat, Demuxer, Muxer, Reader } from '@ts-audio/core'
+import { InputFormat, OutputFormat, Demuxer, Muxer, Reader, PICTURE_TYPES } from '@ts-audio/core'
 import { decodeId3Text, encodeId3v2, parseId3CommentFrame, parseId3PictureFrame, parseId3UserTextFrame } from './id3'
 
 // MPEG Audio version
@@ -239,14 +239,6 @@ function id3v2FrameToString(frame: ID3v2Frame): string {
   return decodeId3Text(data.subarray(1), data[0]).replace(/\0+$/, '')
 }
 
-/** ID3v2 picture types, by number, for pictures stored without a description. */
-const ID3_PICTURE_TYPES = [
-  'Other', 'File icon', 'Other file icon', 'Front cover', 'Back cover',
-  'Leaflet', 'Media', 'Lead artist', 'Artist', 'Conductor', 'Band/Orchestra',
-  'Composer', 'Lyricist', 'Recording Location', 'During recording', 'During performance',
-  'Movie/video screen capture', 'A bright coloured fish', 'Illustration', 'Band/artist logotype',
-  'Publisher/Studio logotype',
-]
 
 function convertID3ToMetadata(id3v1: ID3v1Tag | null, id3v2: ID3v2Tag | null): AudioMetadata {
   const metadata: AudioMetadata = {}
@@ -369,7 +361,7 @@ function convertID3ToMetadata(id3v1: ID3v1Tag | null, id3v2: ID3v2Tag | null): A
             metadata.coverArt.push({
               data: picture.data,
               mimeType: picture.mimeType,
-              description: picture.description || ID3_PICTURE_TYPES[picture.type] || 'Unknown',
+              description: picture.description || PICTURE_TYPES[picture.type] || 'Unknown',
             })
           }
           break

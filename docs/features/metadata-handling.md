@@ -67,12 +67,12 @@ in `custom`, so a FLAC or MP3 copy carries them across.
 | --- | --- |
 | MP3 | ID3v2 frames, falling back to ID3v1 |
 | FLAC | Vorbis comments, plus PICTURE blocks for cover art |
-| Ogg | Vorbis comments from the comment header |
+| Ogg | Vorbis comments from the comment header, with `METADATA_BLOCK_PICTURE` cover art (FLAC in Ogg: PICTURE blocks) |
 | WAV | the `LIST`/`INFO` chunk, where present |
 
 The lower-level pieces are exported too, if you want the raw tags:
-`parseVorbisComment` and `vorbisCommentToMetadata` from `@ts-audio/flac` and
-`@ts-audio/ogg`, `parsePicture` from `@ts-audio/flac`, and the ID3 types from
+`parseVorbisCommentBody`, `vorbisCommentToMetadata` and `parseFlacPicture` from
+`@ts-audio/core` (FLAC and Ogg both read through them), and the ID3 types from
 `@ts-audio/mp3`.
 
 ## Cover art
@@ -118,6 +118,7 @@ What each container is written with:
 | --- | --- | --- |
 | MP3 | an ID3v2.3 tag ahead of the frames | every field; ReplayGain and `custom` as `TXXX` frames, cover art as `APIC` |
 | FLAC | a `VORBIS_COMMENT` block, and one `PICTURE` block per image | every field |
+| Ogg | the comment header (`OpusTags`, or Vorbis's), cover art as `METADATA_BLOCK_PICTURE`; in Ogg FLAC, a comment block and PICTURE blocks | every field |
 | WAV | a `LIST`/`INFO` chunk ahead of `data` | title, artist, album, comment, copyright, date, genre, track number and encoder only — INFO has no place for the rest, and they are left out |
 
 Two things to know:
@@ -127,8 +128,7 @@ Two things to know:
   readers — macOS Spotlight among them — take it for a single-byte code page,
   so accented or non-Latin text shows garbled there. ASCII reads the same
   everywhere.
-- **Ogg and AAC are not tagged.** ADTS has no tag container. The Ogg muxer does
-  not yet write the codec headers an Ogg file needs, tags among them.
+- **AAC is not tagged.** ADTS has no tag container.
 
 MP3 text is written as ISO-8859-1 when it is plain ASCII and as UTF-16
 otherwise, the two encodings ID3v2.3 has; v2.3 rather than v2.4 because every
