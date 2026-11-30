@@ -1,5 +1,61 @@
 # Changelog
 
+[Compare changes](https://github.com/stacksjs/ts-audio/compare/v-audio-0.1.1...v-audio-0.2.0)
+
+## ✨ Features
+
+- **ogg**: write valid Ogg Opus, Vorbis and FLAC, and read them exactly ([d4cc8fe](https://github.com/stacksjs/ts-audio/commit/d4cc8fe)) _(by glennmichael123)_
+- **tags**: write tags to MP3, FLAC and WAV, copied or re-encoded ([b53b030](https://github.com/stacksjs/ts-audio/commit/b53b030)) _(by glennmichael123)_
+- **core**: convert re-encodes to WAV or FLAC when copying will not do ([4f93703](https://github.com/stacksjs/ts-audio/commit/4f93703)) _(by glennmichael123)_
+- **flac**: encode FLAC, and stop the muxer writing files libFLAC rejects ([f56af40](https://github.com/stacksjs/ts-audio/commit/f56af40)) _(by glennmichael123)_
+- **vorbis**: add @ts-audio/vorbis, a TypeScript Vorbis decoder ([2f3447d](https://github.com/stacksjs/ts-audio/commit/2f3447d)) _(by glennmichael123)_
+- **flac**: decode FLAC to samples, bit for bit ([8f83e0d](https://github.com/stacksjs/ts-audio/commit/8f83e0d)) _(by glennmichael123)_
+- **core**: let a caller decode a track it read itself ([3d98190](https://github.com/stacksjs/ts-audio/commit/3d98190)) _(by glennmichael123)_
+- **core**: decode any supported file to samples, without ffmpeg ([94b7212](https://github.com/stacksjs/ts-audio/commit/94b7212)) _(by glennmichael123)_
+- **mp3**: decode MP3 to samples, gapless numbers and all ([1c13fce](https://github.com/stacksjs/ts-audio/commit/1c13fce)) _(by glennmichael123)_
+- **aac**: decode AAC to samples, ADTS files included ([72ca8c8](https://github.com/stacksjs/ts-audio/commit/72ca8c8)) _(by glennmichael123)_
+- **opus**: add @ts-audio/opus, a TypeScript Opus decoder ([fc0554a](https://github.com/stacksjs/ts-audio/commit/fc0554a)) _(by glennmichael123)_
+- **core**: add the decoded-audio sample layer ([6b4356f](https://github.com/stacksjs/ts-audio/commit/6b4356f)) _(by glennmichael123)_
+
+## 🐛 Bug Fixes
+
+- **core**: let a demuxer parse once, and stay failed when it fails ([8dbc2e2](https://github.com/stacksjs/ts-audio/commit/8dbc2e2)) _(by glennmichael123)_
+- **core**: refuse a codec the output container cannot carry ([270b71d](https://github.com/stacksjs/ts-audio/commit/270b71d)) _(by glennmichael123)_
+- **core**: make format detection work, and document what the code does ([b262430](https://github.com/stacksjs/ts-audio/commit/b262430)) _(by glennmichael123)_
+- **release**: give every package the README its manifest promises ([26d773e](https://github.com/stacksjs/ts-audio/commit/26d773e)) _(by glennmichael123)_
+- **flac**: read STREAMINFO from any shape a container hands it in ([7bbfda6](https://github.com/stacksjs/ts-audio/commit/7bbfda6)) _(by glennmichael123)_
+- **docs**: use the config keys bunpress actually has ([342f755](https://github.com/stacksjs/ts-audio/commit/342f755)) _(by Chris)_
+- **build**: drop sideEffects:false, which shipped a broken bundle ([b165585](https://github.com/stacksjs/ts-audio/commit/b165585)) _(by Chris)_
+
+## ♻️ Code Refactoring
+
+- **core**: move the inverse MDCT where both codecs can reach it ([c38b74e](https://github.com/stacksjs/ts-audio/commit/c38b74e)) _(by glennmichael123)_
+
+## 📝 Documentation
+
+- write the documentation site against the code ([ad8c87b](https://github.com/stacksjs/ts-audio/commit/ad8c87b)) _(by glennmichael123)_
+- note where the decoder tables and the Opus port come from ([0bc8c4c](https://github.com/stacksjs/ts-audio/commit/0bc8c4c)) _(by glennmichael123)_
+- link the community as stacksjs.com/discord ([123affe](https://github.com/stacksjs/ts-audio/commit/123affe)) _(by Chris)_
+
+## 💚 Continuous Integration
+
+- name the Pantry publish token PANTRY_TOKEN ([bfd92c4](https://github.com/stacksjs/ts-audio/commit/bfd92c4)) _(by Chris)_
+
+## 🔧 Chores
+
+- bring the AAC and Opus table generators over too ([1a68f7f](https://github.com/stacksjs/ts-audio/commit/1a68f7f)) _(by glennmichael123)_
+- drop imports nothing uses, so pickier passes ([5490127](https://github.com/stacksjs/ts-audio/commit/5490127)) _(by glennmichael123)_
+- wip ([65390c5](https://github.com/stacksjs/ts-audio/commit/65390c5)) _(by Chris)_
+- run @stacksjs/logsmith, not the unrelated npm 'logsmith' ([1644d7e](https://github.com/stacksjs/ts-audio/commit/1644d7e)) _(by Chris)_
+- release through @stacksjs/bumpx, not the unrelated npm 'bumpx' ([3d11446](https://github.com/stacksjs/ts-audio/commit/3d11446)) _(by Chris)_
+- **deps**: update shivammathur/setup-php action to v2.37.1 [security] (#2504) ([e0a2959](https://github.com/stacksjs/ts-audio/commit/e0a2959)) _(by [renovate[bot]](https://github.com/renovate[bot]))_ ([#2504](https://github.com/stacksjs/ts-audio/issues/2504))
+
+## Contributors
+
+- _Chris_
+- _[renovate[bot]](https://github.com/renovate[bot])_
+- _glennmichael123_
+
 [Compare changes](https://github.com/stacksjs/ts-audio/compare/v0.1.1...v-audio-0.1.2)
 
 ## 🚀 Features
