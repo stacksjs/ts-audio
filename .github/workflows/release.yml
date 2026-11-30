@@ -4,6 +4,20 @@ on:
   push:
     tags:
       - 'v*'
+  # Publish a tag that is already pushed, with this file as it is now --
+  # re-running a failed run would use the workflow as it was at the tag.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag to release, e.g. v-audio-0.2.0
+        required: true
+
+permissions:
+  # Creating the GitHub release.
+  contents: write
+  # npm trusted publishing: the job proves to npm, through GitHub's OIDC
+  # token, that it is this workflow in this repository. No npm token needed.
+  id-token: write
 
 jobs:
   release:
@@ -13,6 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
       - name: Install Bun
@@ -30,10 +45,11 @@ jobs:
       - name: Publish to npm
         run: pantry publish --npm --access public './packages/*' '.'
         env:
+          # Used only for a package with no trusted publisher yet; OIDC is tried first.
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Create GitHub release
-        run: bunx changelogithub
+        run: bunx changelogithub --to ${{ inputs.tag || github.ref_name }}
         env:
           GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
 
