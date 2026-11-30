@@ -32,6 +32,6 @@ describe('WavDemuxer format validation', () => {
 
   test('accepts 64-bit IEEE float samples', async () => {
     const input = new Input({ source: wave(0x0003, 64), format: new WavInputFormat() })
-    expect(await input.getPrimaryTrack()).toMatchObject({ codec: 'pcm', sampleFormat: 'f64', bitDepth: 64 })
+    expect(await input.getPrimaryTrack()).toMatchObject({ codec: 'pcm_f64le', sampleFormat: 'f64', bitDepth: 64 })
   })
 })

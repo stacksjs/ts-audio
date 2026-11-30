@@ -63,6 +63,7 @@ export {
   encodeWav,
   isWav,
   mixChannels,
+  pcmCodec,
   pcmPacketDecoder,
   resampleAudio,
 } from './audio-samples'

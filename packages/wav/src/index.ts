@@ -4,7 +4,8 @@
  */
 
 import type { Source, Target, AudioTrack, EncodedPacket, AudioMetadata, SampleFormat, AudioCodec } from '@ts-audio/core'
-import { InputFormat, OutputFormat, Demuxer, Muxer, Reader, encodeRiffInfo } from '@ts-audio/core'
+import type { PcmEncoding } from '@ts-audio/core'
+import { InputFormat, OutputFormat, Demuxer, Muxer, Reader, encodeRiffInfo, pcmCodec } from '@ts-audio/core'
 
 // RIFF chunk IDs
 const RIFF_MAGIC = 0x52494646 // "RIFF"
@@ -64,14 +65,25 @@ interface Ds64Chunk {
   tableLength: number
 }
 
-function formatCodeToCodec(code: number): string {
-  switch (code) {
-    case WAVE_FORMAT_PCM: return 'pcm'
-    case WAVE_FORMAT_IEEE_FLOAT: return 'pcm'
-    case WAVE_FORMAT_ALAW: return 'alaw'
-    case WAVE_FORMAT_MULAW: return 'ulaw'
-    default: return 'pcm'
+/**
+ * The codec as the rest of ts-audio names it -- pcm_s16le, pcm_u8, pcm_alaw
+ * -- so the core's PCM decoder can read the packets. A bare "pcm" said only
+ * that it was PCM, and the decoder refused it.
+ */
+function formatToCodec(format: WavFormat): AudioCodec {
+  switch (format.formatCode) {
+    case WAVE_FORMAT_ALAW: return pcmCodec('alaw')
+    case WAVE_FORMAT_MULAW: return pcmCodec('mulaw')
+    default: return pcmCodec(formatToSampleFormat(format) as PcmEncoding)
   }
+}
+
+/** The format tag a track's codec is written with. */
+function codecToFormatCode(codec: AudioCodec | undefined, sampleFormat: SampleFormat | undefined): number {
+  if (codec === 'pcm_alaw') return WAVE_FORMAT_ALAW
+  if (codec === 'pcm_mulaw') return WAVE_FORMAT_MULAW
+  if (codec?.startsWith('pcm_f') || sampleFormat === 'f32' || sampleFormat === 'f64') return WAVE_FORMAT_IEEE_FLOAT
+  return WAVE_FORMAT_PCM
 }
 
 function formatToSampleFormat(format: WavFormat): SampleFormat {
@@ -227,7 +239,7 @@ export class WavDemuxer extends Demuxer {
         type: 'audio',
         id: 1,
         index: 0,
-        codec: formatCodeToCodec(this.format.formatCode),
+        codec: formatToCodec(this.format),
         sampleRate: this.format.sampleRate,
         channels: this.format.channels,
         bitDepth: this.format.bitsPerSample,
@@ -388,7 +400,7 @@ export class WavMuxer extends Muxer {
   private sampleRate = 44100
   private channels = 2
   private bitsPerSample = 16
-  private isFloat = false
+  private formatCode = WAVE_FORMAT_PCM
 
   get formatName(): string {
     return 'wav'
@@ -398,12 +410,13 @@ export class WavMuxer extends Muxer {
     return 'audio/wav'
   }
 
-  protected onTrackAdded(track: { type: string, config: { sampleRate: number, channels: number, bitDepth?: number, sampleFormat?: SampleFormat } }): void {
+  protected onTrackAdded(track: { type: string, config: { codec?: AudioCodec, sampleRate: number, channels: number, bitDepth?: number, sampleFormat?: SampleFormat } }): void {
     if (track.type === 'audio') {
       this.sampleRate = track.config.sampleRate
       this.channels = track.config.channels
-      this.bitsPerSample = track.config.bitDepth ?? 16
-      this.isFloat = track.config.sampleFormat === 'f32' || track.config.sampleFormat === 'f64'
+      this.formatCode = codecToFormatCode(track.config.codec, track.config.sampleFormat)
+      // A-law and mu-law are a byte a sample, whatever depth a track states.
+      this.bitsPerSample = this.formatCode === WAVE_FORMAT_ALAW || this.formatCode === WAVE_FORMAT_MULAW ? 8 : track.config.bitDepth ?? 16
     }
   }
 
@@ -420,7 +433,7 @@ export class WavMuxer extends Muxer {
     const bytesPerSample = this.bitsPerSample / 8
     const blockAlign = this.channels * bytesPerSample
     const byteRate = this.sampleRate * blockAlign
-    const formatCode = this.isFloat ? WAVE_FORMAT_IEEE_FLOAT : WAVE_FORMAT_PCM
+    const formatCode = this.formatCode
     const info = encodeRiffInfo(this.metadata)
 
     // Write RIFF header
@@ -462,7 +475,7 @@ export class Rf64Muxer extends Muxer {
   private sampleRate = 44100
   private channels = 2
   private bitsPerSample = 16
-  private isFloat = false
+  private formatCode = WAVE_FORMAT_PCM
   private totalSamples = 0
 
   get formatName(): string {
@@ -473,12 +486,13 @@ export class Rf64Muxer extends Muxer {
     return 'audio/wav'
   }
 
-  protected onTrackAdded(track: { type: string, config: { sampleRate: number, channels: number, bitDepth?: number, sampleFormat?: SampleFormat } }): void {
+  protected onTrackAdded(track: { type: string, config: { codec?: AudioCodec, sampleRate: number, channels: number, bitDepth?: number, sampleFormat?: SampleFormat } }): void {
     if (track.type === 'audio') {
       this.sampleRate = track.config.sampleRate
       this.channels = track.config.channels
-      this.bitsPerSample = track.config.bitDepth ?? 16
-      this.isFloat = track.config.sampleFormat === 'f32' || track.config.sampleFormat === 'f64'
+      this.formatCode = codecToFormatCode(track.config.codec, track.config.sampleFormat)
+      // A-law and mu-law are a byte a sample, whatever depth a track states.
+      this.bitsPerSample = this.formatCode === WAVE_FORMAT_ALAW || this.formatCode === WAVE_FORMAT_MULAW ? 8 : track.config.bitDepth ?? 16
     }
   }
 
@@ -497,7 +511,7 @@ export class Rf64Muxer extends Muxer {
     const bytesPerSample = this.bitsPerSample / 8
     const blockAlign = this.channels * bytesPerSample
     const byteRate = this.sampleRate * blockAlign
-    const formatCode = this.isFloat ? WAVE_FORMAT_IEEE_FLOAT : WAVE_FORMAT_PCM
+    const formatCode = this.formatCode
 
     // Calculate sizes
     const ds64ChunkSize = 28 // Fixed size for ds64 (no table entries)
@@ -566,7 +580,7 @@ export class AutoWavMuxer extends Muxer {
   private sampleRate = 44100
   private channels = 2
   private bitsPerSample = 16
-  private isFloat = false
+  private formatCode = WAVE_FORMAT_PCM
   private totalSamples = 0
   private totalDataSize = 0
   private needsRf64 = false
@@ -582,12 +596,13 @@ export class AutoWavMuxer extends Muxer {
     return 'audio/wav'
   }
 
-  protected onTrackAdded(track: { type: string, config: { sampleRate: number, channels: number, bitDepth?: number, sampleFormat?: SampleFormat } }): void {
+  protected onTrackAdded(track: { type: string, config: { codec?: AudioCodec, sampleRate: number, channels: number, bitDepth?: number, sampleFormat?: SampleFormat } }): void {
     if (track.type === 'audio') {
       this.sampleRate = track.config.sampleRate
       this.channels = track.config.channels
-      this.bitsPerSample = track.config.bitDepth ?? 16
-      this.isFloat = track.config.sampleFormat === 'f32' || track.config.sampleFormat === 'f64'
+      this.formatCode = codecToFormatCode(track.config.codec, track.config.sampleFormat)
+      // A-law and mu-law are a byte a sample, whatever depth a track states.
+      this.bitsPerSample = this.formatCode === WAVE_FORMAT_ALAW || this.formatCode === WAVE_FORMAT_MULAW ? 8 : track.config.bitDepth ?? 16
     }
   }
 
@@ -621,7 +636,7 @@ export class AutoWavMuxer extends Muxer {
     const bytesPerSample = this.bitsPerSample / 8
     const blockAlign = this.channels * bytesPerSample
     const byteRate = this.sampleRate * blockAlign
-    const formatCode = this.isFloat ? WAVE_FORMAT_IEEE_FLOAT : WAVE_FORMAT_PCM
+    const formatCode = this.formatCode
     const info = encodeRiffInfo(this.metadata)
 
     // Write RIFF header
@@ -657,7 +672,7 @@ export class AutoWavMuxer extends Muxer {
     const bytesPerSample = this.bitsPerSample / 8
     const blockAlign = this.channels * bytesPerSample
     const byteRate = this.sampleRate * blockAlign
-    const formatCode = this.isFloat ? WAVE_FORMAT_IEEE_FLOAT : WAVE_FORMAT_PCM
+    const formatCode = this.formatCode
 
     const ds64ChunkSize = 28
     const fmtChunkSize = 16

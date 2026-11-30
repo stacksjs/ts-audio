@@ -46,11 +46,27 @@ export type AudioDecoderFactory = (_track: AudioTrack) => AudioPacketDecoder
 
 export type PcmEncoding = 'u8' | 's16' | 's24' | 's32' | 'f32' | 'f64' | 'alaw' | 'mulaw'
 
+/**
+ * The codec name for a PCM layout, in the names WebCodecs and ffmpeg use:
+ * `pcm_u8`, `pcm_s16le`, `pcm_f32le`, `pcm_alaw` and so on. One byte has no
+ * order, so the 8-bit and companded names carry no `le` or `be`.
+ */
+export function pcmCodec(encoding: PcmEncoding, littleEndian = true): AudioCodec {
+  switch (encoding) {
+    case 'u8': return 'pcm_u8'
+    case 'alaw': return 'pcm_alaw'
+    case 'mulaw': return 'pcm_mulaw'
+    default: return `pcm_${encoding}${littleEndian ? 'le' : 'be'}`
+  }
+}
+
 function pcmLayout(codec: AudioCodec): { encoding: PcmEncoding, littleEndian: boolean } {
-  const match = /^pcm_([suf])(\d+)(le|be)$/.exec(codec)
-  if (match) {
+  if (codec === 'pcm_u8')
+    return { encoding: 'u8', littleEndian: true }
+  const match = /^pcm_([sf])(\d+)(le|be)$/.exec(codec)
+  if (match && `${match[1]}${match[2]}` in BYTES) {
     const [, kind, bits, endian] = match
-    return { encoding: (kind === 'f' ? `f${bits}` : `s${bits}`) as PcmEncoding, littleEndian: endian === 'le' }
+    return { encoding: `${kind}${bits}` as PcmEncoding, littleEndian: endian === 'le' }
   }
   if (codec === 'pcm_alaw')
     return { encoding: 'alaw', littleEndian: true }
@@ -204,15 +220,9 @@ function wavEncoding(tag: number, bits: number): PcmEncoding {
 }
 
 function wavCodec(encoding: PcmEncoding): AudioCodec {
-  switch (encoding) {
-    case 'alaw': return 'pcm_alaw'
-    case 'mulaw': return 'pcm_mulaw'
-    case 'f32': return 'pcm_f32le'
-    case 'f64': return 'pcm_f64le'
-    case 's24': return 'pcm_s24le'
-    case 's32': return 'pcm_s32le'
-    default: return 'pcm_s16le'
-  }
+  // WAV is little-endian throughout. 8-bit WAV is unsigned; naming it
+  // pcm_s16le, as this once did, told a caller the wrong sample format.
+  return pcmCodec(encoding, true)
 }
 
 export interface EncodeWavOptions {
