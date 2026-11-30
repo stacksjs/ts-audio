@@ -4,7 +4,7 @@
  */
 
 import type { Source, Target, AudioTrack, EncodedPacket, AudioMetadata, SampleFormat, AudioCodec } from '@ts-audio/core'
-import { InputFormat, OutputFormat, Demuxer, Muxer, Reader } from '@ts-audio/core'
+import { InputFormat, OutputFormat, Demuxer, Muxer, Reader, encodeRiffInfo } from '@ts-audio/core'
 
 // RIFF chunk IDs
 const RIFF_MAGIC = 0x52494646 // "RIFF"
@@ -203,6 +203,10 @@ export class WavDemuxer extends Demuxer {
           }
         }
       }
+      // ICRD is a date; its year is what the other formats report.
+      const year = metadata.date ? Number.parseInt(metadata.date.substring(0, 4), 10) : Number.NaN
+      if (!Number.isNaN(year))
+        metadata.year = year
 
       this._metadata = metadata
 
@@ -417,10 +421,11 @@ export class WavMuxer extends Muxer {
     const blockAlign = this.channels * bytesPerSample
     const byteRate = this.sampleRate * blockAlign
     const formatCode = this.isFloat ? WAVE_FORMAT_IEEE_FLOAT : WAVE_FORMAT_PCM
+    const info = encodeRiffInfo(this.metadata)
 
     // Write RIFF header
     await this.writer.writeFourCC('RIFF')
-    await this.writer.writeU32LE(36 + totalDataSize)
+    await this.writer.writeU32LE(36 + (info?.length ?? 0) + totalDataSize)
     await this.writer.writeFourCC('WAVE')
 
     // Write fmt chunk
@@ -432,6 +437,10 @@ export class WavMuxer extends Muxer {
     await this.writer.writeU32LE(byteRate)
     await this.writer.writeU16LE(blockAlign)
     await this.writer.writeU16LE(this.bitsPerSample)
+
+    // Tags sit between fmt and data, so a reader that stops at data sees them.
+    if (info)
+      await this.writer.writeBytes(info)
 
     // Write data chunk
     await this.writer.writeFourCC('data')
@@ -493,7 +502,8 @@ export class Rf64Muxer extends Muxer {
     // Calculate sizes
     const ds64ChunkSize = 28 // Fixed size for ds64 (no table entries)
     const fmtChunkSize = 16
-    const headerSize = 12 + (8 + ds64ChunkSize) + (8 + fmtChunkSize) + 8 // RF64 + ds64 + fmt + data header
+    const info = encodeRiffInfo(this.metadata)
+    const headerSize = 12 + (8 + ds64ChunkSize) + (8 + fmtChunkSize) + (info?.length ?? 0) + 8 // RF64 + ds64 + fmt + data header
     const riffSize = BigInt(headerSize - 8 + totalDataSize)
     const dataSize = BigInt(totalDataSize)
 
@@ -531,6 +541,10 @@ export class Rf64Muxer extends Muxer {
     await this.writer.writeU32LE(byteRate)
     await this.writer.writeU16LE(blockAlign)
     await this.writer.writeU16LE(this.bitsPerSample)
+
+    // Tags sit between fmt and data, so a reader that stops at data sees them.
+    if (info)
+      await this.writer.writeBytes(info)
 
     // Write data chunk with placeholder size
     await this.writer.writeFourCC('data')
@@ -608,10 +622,11 @@ export class AutoWavMuxer extends Muxer {
     const blockAlign = this.channels * bytesPerSample
     const byteRate = this.sampleRate * blockAlign
     const formatCode = this.isFloat ? WAVE_FORMAT_IEEE_FLOAT : WAVE_FORMAT_PCM
+    const info = encodeRiffInfo(this.metadata)
 
     // Write RIFF header
     await this.writer.writeFourCC('RIFF')
-    await this.writer.writeU32LE(36 + this.totalDataSize)
+    await this.writer.writeU32LE(36 + (info?.length ?? 0) + this.totalDataSize)
     await this.writer.writeFourCC('WAVE')
 
     // Write fmt chunk
@@ -623,6 +638,10 @@ export class AutoWavMuxer extends Muxer {
     await this.writer.writeU32LE(byteRate)
     await this.writer.writeU16LE(blockAlign)
     await this.writer.writeU16LE(this.bitsPerSample)
+
+    // Tags sit between fmt and data, so a reader that stops at data sees them.
+    if (info)
+      await this.writer.writeBytes(info)
 
     // Write data chunk
     await this.writer.writeFourCC('data')
@@ -642,7 +661,8 @@ export class AutoWavMuxer extends Muxer {
 
     const ds64ChunkSize = 28
     const fmtChunkSize = 16
-    const headerSize = 12 + (8 + ds64ChunkSize) + (8 + fmtChunkSize) + 8
+    const info = encodeRiffInfo(this.metadata)
+    const headerSize = 12 + (8 + ds64ChunkSize) + (8 + fmtChunkSize) + (info?.length ?? 0) + 8
     const riffSize = BigInt(headerSize - 8 + this.totalDataSize)
     const dataSize = BigInt(this.totalDataSize)
 
@@ -674,6 +694,10 @@ export class AutoWavMuxer extends Muxer {
     await this.writer.writeU32LE(byteRate)
     await this.writer.writeU16LE(blockAlign)
     await this.writer.writeU16LE(this.bitsPerSample)
+
+    // Tags sit between fmt and data, so a reader that stops at data sees them.
+    if (info)
+      await this.writer.writeBytes(info)
 
     // Write data chunk
     await this.writer.writeFourCC('data')

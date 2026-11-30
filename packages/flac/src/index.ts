@@ -7,6 +7,7 @@ import type { Source, Target, AudioTrack, EncodedPacket, AudioMetadata, FlacStre
 import { InputFormat, OutputFormat, Demuxer, Muxer, Reader } from '@ts-audio/core'
 import { parseFlacFrameHeader, parseFlacStreamInfo } from './flac-decoder'
 import { readFlacFrames, streamInfoFromDescription } from './flac-audio'
+import { flacMetadataSection } from './flac-tags'
 
 // FLAC magic number
 const FLAC_MAGIC = 0x664C6143 // "fLaC"
@@ -157,6 +158,7 @@ function vorbisCommentToMetadata(vc: VorbisComment): AudioMetadata {
     metadata.comment = get('COMMENT') ?? get('DESCRIPTION')
   }
   if (get('COPYRIGHT')) metadata.copyright = get('COPYRIGHT')
+  if (get('ENCODEDBY')) metadata.encodedBy = get('ENCODEDBY')
   if (get('ENCODER')) metadata.encoder = get('ENCODER')
   if (get('ISRC')) metadata.isrc = get('ISRC')
   if (get('BPM')) {
@@ -184,8 +186,25 @@ function vorbisCommentToMetadata(vc: VorbisComment): AudioMetadata {
     }
   }
 
+  // Anything else is kept rather than dropped, so a copy carries it across.
+  for (const [key, values] of Object.entries(vc.comments)) {
+    if (KNOWN_COMMENTS.has(key) || values.length === 0)
+      continue
+    metadata.custom ??= {}
+    metadata.custom[key] = values[0]
+  }
+
   return metadata
 }
+
+/** The comment names vorbisCommentToMetadata maps to fields of its own. */
+const KNOWN_COMMENTS = new Set([
+  'TITLE', 'ARTIST', 'ALBUM', 'ALBUMARTIST', 'COMPOSER', 'GENRE', 'DATE',
+  'TRACKNUMBER', 'TRACKTOTAL', 'TOTALTRACKS', 'DISCNUMBER', 'DISCTOTAL', 'TOTALDISCS',
+  'COMMENT', 'DESCRIPTION', 'COPYRIGHT', 'ENCODEDBY', 'ENCODER', 'ISRC', 'BPM',
+  'LYRICS', 'UNSYNCEDLYRICS', 'REPLAYGAIN_TRACK_GAIN', 'REPLAYGAIN_TRACK_PEAK',
+  'REPLAYGAIN_ALBUM_GAIN', 'REPLAYGAIN_ALBUM_PEAK',
+])
 
 export class FlacDemuxer extends Demuxer {
   private streamInfo: FlacStreamInfo | null = null
@@ -387,8 +406,8 @@ export class FlacMuxer extends Muxer {
   }
 
   protected async writeHeader(): Promise<void> {
-    // Write fLaC magic
-    await this.writer.writeFourCC('fLaC')
+    // Everything ahead of the frames -- magic, STREAMINFO, tags -- is written
+    // at the end, once the totals are counted and the tags are final.
   }
 
   protected async writeAudioPacket(_track: unknown, packet: EncodedPacket): Promise<void> {
@@ -456,9 +475,7 @@ export class FlacMuxer extends Muxer {
       streamInfo.set(source.md5, 18)
     }
 
-    await this.writer.writeU8(0x80 | BLOCK_STREAMINFO)
-    await this.writer.writeU24BE(34)
-    await this.writer.writeBytes(streamInfo)
+    await this.writer.writeBytes(flacMetadataSection(streamInfo, this.metadata))
 
     for (const packet of this.packets) {
       await this.writer.writeBytes(packet)
@@ -510,4 +527,5 @@ export type { DecodedFlac, DecodeFlacOptions } from './flac-audio'
 
 // Encoding samples to FLAC
 export { encodeFlac, FlacEncodeError } from './flac-encoder'
+export { flacMetadataSection } from './flac-tags'
 export type { EncodeFlacOptions } from './flac-encoder'

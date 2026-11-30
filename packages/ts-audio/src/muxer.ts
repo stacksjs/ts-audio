@@ -113,6 +113,11 @@ export abstract class Muxer {
     this.metadata = { ...this.metadata, ...metadata }
   }
 
+  /** The tags the file will be written with. */
+  getMetadata(): AudioMetadata {
+    return { ...this.metadata }
+  }
+
   /**
    * Write a packet to the output
    */

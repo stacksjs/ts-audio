@@ -54,6 +54,7 @@ export type {
   AudioPacketDecoder,
   DecodedAudio,
   DecodedAudioChunk,
+  EncodeWavOptions,
   PcmEncoding,
 } from './audio-samples'
 export {
@@ -65,6 +66,17 @@ export {
   pcmPacketDecoder,
   resampleAudio,
 } from './audio-samples'
+// Tag writers
+export {
+  encodeRiffInfo,
+  encodeVorbisComment,
+  formatReplayGain,
+  formatReplayPeak,
+  hasVorbisComments,
+  metadataToVorbisComments,
+  TAG_VENDOR,
+  tagYear,
+} from './tags'
 export type { DecodeAudioOptions, DecodeAudioPacketsOptions, DecodeAudioToWavOptions, DecodedWav } from './audio-decode'
 export {
   canDecodeAudioCodec,

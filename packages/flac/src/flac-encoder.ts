@@ -12,7 +12,9 @@
  * 8, 12, 16, 20 and 24-bit, the same depths the decoder reads.
  */
 
+import type { AudioMetadata } from '@ts-audio/core'
 import { crc16Flac, crc8Flac } from '@ts-audio/core'
+import { flacMetadataSection } from './flac-tags'
 import { Md5 } from './md5'
 
 export class FlacEncodeError extends Error {
@@ -34,6 +36,8 @@ export interface EncodeFlacOptions {
   maxPartitionOrder?: number
   /** Try left/side, right/side and mid/side for stereo. Default true. */
   stereoDecorrelation?: boolean
+  /** Tags to write as a VORBIS_COMMENT block, and cover art as PICTURE blocks. */
+  metadata?: AudioMetadata
 }
 
 const MIN_BITS = 4
@@ -473,7 +477,7 @@ interface ChannelPlan {
 }
 
 /** The cheapest way to code one channel of one block, and its estimated size. */
-function planChannel(raw: Int32Array, bitsPerSample: number, options: Required<Omit<EncodeFlacOptions, 'sampleRate'>>): ChannelPlan {
+function planChannel(raw: Int32Array, bitsPerSample: number, options: Required<Omit<EncodeFlacOptions, 'sampleRate' | 'metadata'>>): ChannelPlan {
   const n = raw.length
 
   // Bits that are zero in every sample cost nothing to drop and code.
@@ -568,7 +572,7 @@ function encodeFrame(
   frameNumber: number,
   sampleRate: number,
   bitsPerSample: number,
-  options: Required<Omit<EncodeFlacOptions, 'sampleRate'>>,
+  options: Required<Omit<EncodeFlacOptions, 'sampleRate' | 'metadata'>>,
 ): Uint8Array {
   const blockSize = block[0].length
   const channelCount = block.length
@@ -683,7 +687,7 @@ export function encodeFlac(channels: (Int32Array | Float32Array)[], options: Enc
   const bitsPerSample = options.bitsPerSample ?? 16
   const sampleRate = options.sampleRate
   const blockSize = options.blockSize ?? 4096
-  const settings: Required<Omit<EncodeFlacOptions, 'sampleRate'>> = {
+  const settings: Required<Omit<EncodeFlacOptions, 'sampleRate' | 'metadata'>> = {
     bitsPerSample,
     blockSize,
     maxLpcOrder: options.maxLpcOrder ?? 8,
@@ -756,15 +760,11 @@ export function encodeFlac(channels: (Int32Array | Float32Array)[], options: Enc
   view.setUint32(14, total >>> 0, false)
   streamInfo.set(md5.digest(), 18)
 
-  const length = 4 + 4 + 34 + frames.reduce((n, frame) => n + frame.length, 0)
+  const head = flacMetadataSection(streamInfo, options.metadata)
+  const length = head.length + frames.reduce((n, frame) => n + frame.length, 0)
   const out = new Uint8Array(length)
-  out.set([0x66, 0x4C, 0x61, 0x43], 0) // "fLaC"
-  out[4] = 0x80 // last metadata block, type STREAMINFO
-  out[5] = 0
-  out[6] = 0
-  out[7] = 34
-  out.set(streamInfo, 8)
-  let at = 42
+  out.set(head, 0)
+  let at = head.length
   for (const frame of frames) {
     out.set(frame, at)
     at += frame.length

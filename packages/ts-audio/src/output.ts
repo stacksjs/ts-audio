@@ -116,6 +116,11 @@ export class Output {
     this.muxer.setMetadata(metadata)
   }
 
+  /** The tags the file will be written with. */
+  getMetadata(): AudioMetadata {
+    return this.muxer.getMetadata()
+  }
+
   /**
    * Write a packet
    */

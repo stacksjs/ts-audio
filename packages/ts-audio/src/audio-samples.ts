@@ -8,7 +8,8 @@
  * hand back samples. @ts-audio/wav re-exports them under its own name.
  */
 
-import type { AudioCodec, AudioTrack, EncodedPacket } from './types'
+import type { AudioCodec, AudioMetadata, AudioTrack, EncodedPacket } from './types'
+import { encodeRiffInfo } from './tags'
 import { UnsupportedAudioCodecError } from './audio-errors'
 
 /** Planar samples: one Float32Array per channel, each in -1 to 1. */
@@ -217,6 +218,8 @@ function wavCodec(encoding: PcmEncoding): AudioCodec {
 export interface EncodeWavOptions {
   /** 8, 16, 24 or 32-bit integer PCM. Default 16. */
   bitDepth?: 8 | 16 | 24 | 32
+  /** Tags to write as a LIST/INFO chunk. Fields INFO has no place for are left out. */
+  metadata?: AudioMetadata
 }
 
 /**
@@ -238,13 +241,16 @@ export function encodeWav(channels: Float32Array[], sampleRate: number, options:
   const channelCount = channels.length
   const frames = channels[0]?.length ?? 0
   const dataSize = frames * channelCount * width
-  const bytes = new Uint8Array(44 + dataSize)
+  // INFO goes ahead of the audio, so a reader that stops at "data" still sees it.
+  const info = options.metadata ? encodeRiffInfo(options.metadata) : null
+  const infoSize = info?.length ?? 0
+  const bytes = new Uint8Array(44 + infoSize + dataSize)
   const view = new DataView(bytes.buffer)
   const write = (offset: number, text: string): void => {
     for (let i = 0; i < 4; i++) bytes[offset + i] = text.charCodeAt(i)
   }
   write(0, 'RIFF')
-  view.setUint32(4, 36 + dataSize, true)
+  view.setUint32(4, 36 + infoSize + dataSize, true)
   write(8, 'WAVE')
   write(12, 'fmt ')
   view.setUint32(16, 16, true)
@@ -254,13 +260,15 @@ export function encodeWav(channels: Float32Array[], sampleRate: number, options:
   view.setUint32(28, sampleRate * channelCount * width, true)
   view.setUint16(32, channelCount * width, true)
   view.setUint16(34, bitDepth, true)
-  write(36, 'data')
-  view.setUint32(40, dataSize, true)
+  if (info)
+    bytes.set(info, 36)
+  write(36 + infoSize, 'data')
+  view.setUint32(40 + infoSize, dataSize, true)
 
   const scale = 2 ** (bitDepth - 1)
   const max = scale - 1
   const min = -scale
-  let offset = 44
+  let offset = 44 + infoSize
   for (let i = 0; i < frames; i++) {
     for (let c = 0; c < channelCount; c++) {
       const value = Math.max(min, Math.min(max, Math.round(channels[c][i] * scale)))

@@ -122,9 +122,9 @@ Being clear about the edges, since they are easy to hit:
   Lossless to lossless keeps every sample. Converting to a lossy codec is
   refused by name, since there is no lossy encoder here: "ts-audio has no mp3
   encoder". So is a container that cannot carry what would be written into it.
-- **Tags are read, not written.** Every container's tags come back through
-  `getMetadata`, but no muxer or encoder writes them yet, so a converted file
-  comes out untagged.
+- **Tags are written to MP3, FLAC and WAV**, by copies and re-encodes alike —
+  ID3v2.3, Vorbis comments with cover art, and RIFF INFO, which holds only some
+  fields. Ogg and AAC outputs come out untagged.
 - **No MP4, MOV, WebM or Matroska.** Those are containers, and they live in
   [ts-videos][ts-videos]; feed their packets here.
 - **Refused rather than guessed at:** ALAC (no decoder), 32-bit FLAC, Vorbis

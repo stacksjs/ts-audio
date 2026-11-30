@@ -5,6 +5,7 @@
 
 import type { Source, Target, AudioTrack, EncodedPacket, AudioMetadata, ID3v1Tag, ID3v2Tag, ID3v2Frame, AudioCodec } from '@ts-audio/core'
 import { InputFormat, OutputFormat, Demuxer, Muxer, Reader } from '@ts-audio/core'
+import { decodeId3Text, encodeId3v2, parseId3CommentFrame, parseId3PictureFrame, parseId3UserTextFrame } from './id3'
 
 // MPEG Audio version
 const MPEG_VERSIONS = ['MPEG2.5', null, 'MPEG2', 'MPEG1'] as const
@@ -235,26 +236,17 @@ function parseID3v2(data: Uint8Array): ID3v2Tag | null {
 function id3v2FrameToString(frame: ID3v2Frame): string {
   const data = frame.data
   if (data.length === 0) return ''
-
-  const encoding = data[0]
-  const textData = data.subarray(1)
-
-  let decoder: TextDecoder
-  switch (encoding) {
-    case 0: // ISO-8859-1
-      decoder = new TextDecoder('iso-8859-1' as 'utf-8')
-      break
-    case 1: // UTF-16 with BOM
-    case 2: // UTF-16BE
-      decoder = new TextDecoder('utf-16')
-      break
-    case 3: // UTF-8
-    default:
-      decoder = new TextDecoder('utf-8')
-  }
-
-  return decoder.decode(textData).replace(/\0+$/, '')
+  return decodeId3Text(data.subarray(1), data[0]).replace(/\0+$/, '')
 }
+
+/** ID3v2 picture types, by number, for pictures stored without a description. */
+const ID3_PICTURE_TYPES = [
+  'Other', 'File icon', 'Other file icon', 'Front cover', 'Back cover',
+  'Leaflet', 'Media', 'Lead artist', 'Artist', 'Conductor', 'Band/Orchestra',
+  'Composer', 'Lyricist', 'Recording Location', 'During recording', 'During performance',
+  'Movie/video screen capture', 'A bright coloured fish', 'Illustration', 'Band/artist logotype',
+  'Publisher/Studio logotype',
+]
 
 function convertID3ToMetadata(id3v1: ID3v1Tag | null, id3v2: ID3v2Tag | null): AudioMetadata {
   const metadata: AudioMetadata = {}
@@ -294,6 +286,9 @@ function convertID3ToMetadata(id3v1: ID3v1Tag | null, id3v2: ID3v2Tag | null): A
           const year = Number.parseInt(value, 10)
           if (!Number.isNaN(year))
             metadata.year = year
+          // v2.4's recording time is a full timestamp; keep it.
+          if (frame.id === 'TDRC' && value.length > 4)
+            metadata.date = value
           break
         }
         case 'TRCK':
@@ -314,7 +309,39 @@ function convertID3ToMetadata(id3v1: ID3v1Tag | null, id3v2: ID3v2Tag | null): A
         }
         case 'COMM':
         case 'COM':
-          metadata.comment = value
+          // Several comments may sit side by side; the one with no
+          // description is the comment proper.
+          {
+            const comment = parseId3CommentFrame(frame.data)
+            if (comment.description === '' || metadata.comment === undefined)
+              metadata.comment = comment.text
+          }
+          break
+        case 'USLT':
+        case 'ULT':
+          metadata.lyrics = parseId3CommentFrame(frame.data).text
+          break
+        case 'TXXX':
+        case 'TXX': {
+          const { description, value: text } = parseId3UserTextFrame(frame.data)
+          const name = description.toUpperCase()
+          const number = Number.parseFloat(text.replace(/ dB$/i, ''))
+          if (name.startsWith('REPLAYGAIN_') && !Number.isNaN(number)) {
+            metadata.replayGain ??= {}
+            if (name === 'REPLAYGAIN_TRACK_GAIN') metadata.replayGain.trackGain = number
+            else if (name === 'REPLAYGAIN_TRACK_PEAK') metadata.replayGain.trackPeak = number
+            else if (name === 'REPLAYGAIN_ALBUM_GAIN') metadata.replayGain.albumGain = number
+            else if (name === 'REPLAYGAIN_ALBUM_PEAK') metadata.replayGain.albumPeak = number
+          }
+          else if (description !== '') {
+            metadata.custom ??= {}
+            metadata.custom[description] = text
+          }
+          break
+        }
+        case 'TSSE':
+        case 'TSS':
+          metadata.encoder = value
           break
         case 'TCOP':
         case 'TCR':
@@ -335,12 +362,18 @@ function convertID3ToMetadata(id3v1: ID3v1Tag | null, id3v2: ID3v2Tag | null): A
           metadata.isrc = value
           break
         case 'APIC':
-        case 'PIC':
-          // Picture handling - simplified
-          if (!metadata.coverArt)
-            metadata.coverArt = []
-          // Would need more parsing for actual picture data
+        case 'PIC': {
+          const picture = parseId3PictureFrame(frame.data, frame.id === 'PIC')
+          if (picture && picture.data.length > 0) {
+            metadata.coverArt ??= []
+            metadata.coverArt.push({
+              data: picture.data,
+              mimeType: picture.mimeType,
+              description: picture.description || ID3_PICTURE_TYPES[picture.type] || 'Unknown',
+            })
+          }
           break
+        }
       }
     }
   }
@@ -518,7 +551,7 @@ export class Mp3Muxer extends Muxer {
   }
 
   protected async writeHeader(): Promise<void> {
-    // MP3 typically doesn't need a header, but we could add ID3v2 here
+    // The ID3v2 tag is written with the frames, once the tags are final.
   }
 
   protected async writeAudioPacket(_track: unknown, packet: EncodedPacket): Promise<void> {
@@ -526,7 +559,10 @@ export class Mp3Muxer extends Muxer {
   }
 
   protected async writeTrailer(): Promise<void> {
-    // Write all collected packets
+    // The tag goes first, where players look for it.
+    const tag = encodeId3v2(this.metadata)
+    if (tag)
+      await this.writer.writeBytes(tag)
     for (const packet of this.packets) {
       await this.writer.writeBytes(packet)
     }
@@ -584,4 +620,5 @@ export { Mp3DecodeError, Mp3Decoder, mp3SideInfoLength, parseMp3Header } from '.
 /** The decoder's view of a frame header: numeric version and layer, `frameLength` and `samples`, as `parseMp3Header` reads them. The demuxer's `Mp3FrameHeader` above describes the same bytes for a reader rather than a decoder. */
 export type { Mp3FrameHeader as Mp3DecoderFrameHeader } from './mp3-decoder'
 export { createMp3Decoder, decodeMp3File, isMp3, readMp3Frames } from './mp3-audio'
+export { encodeId3v2 } from './id3'
 export type { DecodeMp3Options, StreamInfo } from './mp3-audio'

@@ -121,9 +121,20 @@ export class Conversion {
 
     this.outputTrackId = outputTrack.id
 
-    // Copy metadata
-    const metadata = await this.input.getMetadata()
-    this.output.setMetadata(metadata)
+    await this.carryTags()
+  }
+
+  /**
+   * The input's tags go to the output, under any set on the output already:
+   * a tag someone set on purpose is not overwritten by the source's.
+   */
+  private async carryTags(reencoded = false): Promise<void> {
+    const chosen = this.output.getMetadata()
+    const source = await this.input.getMetadata()
+    // A re-encode is no longer the source encoder's work, so its name stays behind.
+    if (reencoded)
+      delete source.encoder
+    this.output.setMetadata({ ...source, ...chosen })
   }
 
   /** Whether the packets can go across as they are. */
@@ -235,15 +246,18 @@ export class Conversion {
       channels = channels.map(channel => fadeOut(channel, frames))
     }
 
+    await this.carryTags(true)
+    const metadata = this.output.getMetadata()
+
     let bytes: Uint8Array
     if (plan.codec === 'pcm') {
-      bytes = encodeWav(channels, sampleRate, { bitDepth: plan.bitDepth as 8 | 16 | 24 | 32 })
+      bytes = encodeWav(channels, sampleRate, { bitDepth: plan.bitDepth as 8 | 16 | 24 | 32, metadata })
     }
     else {
       const flac = await optionalPackage(() => import('@ts-audio/flac'))
       if (!flac)
         throw new Error('Writing FLAC needs @ts-audio/flac, which is not installed')
-      bytes = flac.encodeFlac(channels, { sampleRate, bitsPerSample: plan.bitDepth })
+      bytes = flac.encodeFlac(channels, { sampleRate, bitsPerSample: plan.bitDepth, metadata })
     }
     return this.output.writeFile(bytes)
   }

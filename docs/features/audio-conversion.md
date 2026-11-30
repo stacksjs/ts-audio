@@ -97,10 +97,9 @@ cannot hold it.
 
 ## Known limits
 
-- **Tags are not written**, by copying or by re-encoding. `Conversion` hands the
-  input's metadata to the output, but none of the muxers or encoders write it
-  yet, so a converted file comes out untagged. Read tags with
-  [Metadata](./metadata-handling.md) and carry them yourself for now.
+- **Tags come across to MP3, FLAC and WAV**, copied or re-encoded; WAV's INFO
+  chunk holds only some fields. Ogg and AAC outputs are untagged. See
+  [Metadata](./metadata-handling.md#writing).
 - **A stream source cannot be re-encoded.** Re-encoding reads the source a second
   time, which a stream cannot be read for; read it into a buffer first. Copying
   a stream works.
