@@ -1,5 +1,26 @@
 # Changelog
 
+[Compare changes](https://github.com/stacksjs/ts-audio/compare/v-audio-0.2.0...v-audio-0.2.1)
+
+## 🐛 Bug Fixes
+
+- **cli**: make the published ts-audio command run, and check what it is given ([88f015e](https://github.com/stacksjs/ts-audio/commit/88f015e)) _(by glennmichael123)_
+- **conversion**: honour a named PCM layout's depth, and refuse ones WAV is not written in ([bbe6cc9](https://github.com/stacksjs/ts-audio/commit/bbe6cc9)) _(by glennmichael123)_
+- **mp3**: time MP3 tracks to the decoded sample, and keep gapless trim through a copy ([d1fbd49](https://github.com/stacksjs/ts-audio/commit/d1fbd49)) _(by glennmichael123)_
+- **wav**: name WAV codecs as the decoders do, and copy float and A-law WAVs intact ([1ef3e63](https://github.com/stacksjs/ts-audio/commit/1ef3e63)) _(by glennmichael123)_
+
+## 💚 Continuous Integration
+
+- **release**: publish to npm through trusted publishing ([4c80c8e](https://github.com/stacksjs/ts-audio/commit/4c80c8e)) _(by glennmichael123)_
+
+## 🔧 Chores
+
+- ignore .env ([122289c](https://github.com/stacksjs/ts-audio/commit/122289c)) _(by glennmichael123)_
+
+## Contributors
+
+- _glennmichael123_
+
 [Compare changes](https://github.com/stacksjs/ts-audio/compare/v-audio-0.1.1...v-audio-0.2.0)
 
 ## ✨ Features

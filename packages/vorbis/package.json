@@ -2,7 +2,7 @@
   "name": "@ts-audio/vorbis",
   "type": "module",
   "sideEffects": false,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Vorbis codec package for ts-audio - zero dependency TypeScript implementation.",
   "author": "Chris Breuer <chris@stacksjs.org>",
   "license": "MIT",

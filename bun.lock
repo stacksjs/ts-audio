@@ -11,7 +11,7 @@
     },
     "packages/aac": {
       "name": "@ts-audio/aac",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "devDependencies": {
         "@ts-audio/core": "workspace:*",
         "bun-plugin-dtsx": "^0.9.9",
@@ -22,7 +22,7 @@
     },
     "packages/flac": {
       "name": "@ts-audio/flac",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "devDependencies": {
         "@ts-audio/core": "workspace:*",
         "bun-plugin-dtsx": "^0.9.9",
@@ -33,7 +33,7 @@
     },
     "packages/mp3": {
       "name": "@ts-audio/mp3",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "devDependencies": {
         "@ts-audio/core": "workspace:*",
         "bun-plugin-dtsx": "^0.9.9",
@@ -44,7 +44,7 @@
     },
     "packages/ogg": {
       "name": "@ts-audio/ogg",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "devDependencies": {
         "@ts-audio/core": "workspace:*",
         "bun-plugin-dtsx": "^0.9.9",
@@ -55,7 +55,7 @@
     },
     "packages/opus": {
       "name": "@ts-audio/opus",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "devDependencies": {
         "@ts-audio/core": "workspace:*",
         "@ts-audio/ogg": "workspace:*",
@@ -68,7 +68,7 @@
     },
     "packages/ts-audio": {
       "name": "@ts-audio/core",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "bin": {
         "ts-audio": "./dist/bin/cli.js",
       },
@@ -89,7 +89,7 @@
     },
     "packages/vorbis": {
       "name": "@ts-audio/vorbis",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "devDependencies": {
         "@ts-audio/core": "workspace:*",
         "@ts-audio/ogg": "workspace:*",
@@ -102,7 +102,7 @@
     },
     "packages/wav": {
       "name": "@ts-audio/wav",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "devDependencies": {
         "@ts-audio/core": "workspace:*",
         "bun-plugin-dtsx": "^0.9.9",
