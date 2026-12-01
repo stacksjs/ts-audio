@@ -7,7 +7,10 @@ import type { Source, Target, AudioTrack, EncodedPacket, AudioMetadata, ID3v1Tag
 import { InputFormat, OutputFormat, Demuxer, Muxer, Reader, PICTURE_TYPES } from '@ts-audio/core'
 import { decodeId3Text, encodeId3v2, parseId3CommentFrame, parseId3PictureFrame, parseId3UserTextFrame } from './id3'
 import type { StreamInfo } from './mp3-audio'
-import { DECODER_DELAY, makeMp3InfoFrame, mp3Trim, readMp3Frames } from './mp3-audio'
+import { DECODER_DELAY, isMp3, makeMp3InfoFrame, mp3Trim, readMp3Frames } from './mp3-audio'
+
+/** What canRead looks at past the tags: room to find two frames after padding. */
+const HEAD_LENGTH = 64 * 1024
 
 // MPEG Audio version
 const MPEG_VERSIONS = ['MPEG2.5', null, 'MPEG2', 'MPEG1'] as const
@@ -600,21 +603,22 @@ export class Mp3InputFormat extends InputFormat {
 
   async canRead(source: Source): Promise<boolean> {
     const reader = Reader.fromSource(source)
+    const size = await reader.getSize()
+    if (!size)
+      return false
     reader.position = 0
-    const header = await reader.readBytes(10)
-    if (!header) return false
-
-    // Check for ID3v2
-    if (header[0] === 0x49 && header[1] === 0x44 && header[2] === 0x33) {
-      return true
-    }
-
-    // Check for MP3 sync word
-    if (header[0] === 0xFF && (header[1] & 0xE0) === 0xE0) {
-      return parseFrameHeader(header, 0) !== null
-    }
-
-    return false
+    const head = await reader.readBytes(Math.min(size, 10))
+    if (!head)
+      return false
+    // An ID3 tag says nothing of what follows it: ADTS comes after one too.
+    let tags = 0
+    if (head[0] === 0x49 && head[1] === 0x44 && head[2] === 0x33)
+      tags = 10 + (((head[6] & 0x7F) << 21) | ((head[7] & 0x7F) << 14) | ((head[8] & 0x7F) << 7) | (head[9] & 0x7F)) + (head[5] & 0x10 ? 10 : 0)
+    else if (head[0] !== 0xFF)
+      return false
+    reader.position = 0
+    const data = await reader.readBytes(Math.min(size, tags + HEAD_LENGTH))
+    return data ? isMp3(data) : false
   }
 
   createDemuxer(source: Source): Demuxer {

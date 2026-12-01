@@ -15,6 +15,12 @@ const AAC_SAMPLE_RATES: (number | null)[] = [
 
 // AAC profiles
 const AAC_PROFILES = ['AAC-Main', 'AAC-LC', 'AAC-SSR', 'AAC-LTP'] as const
+
+/** Samples in an ADTS frame of one raw data block. */
+const SAMPLES_PER_FRAME = 1024
+
+/** What canRead looks at: room for an ID3 tag and the frames after it. */
+const HEAD_LENGTH = 64 * 1024
 type AacProfile = typeof AAC_PROFILES[number]
 
 interface AdtsHeader {
@@ -76,7 +82,7 @@ function parseAdtsHeader(data: Uint8Array, offset: number): AdtsHeader | null {
   // Validate
   if (layer !== 0) return null // Must be 0 for AAC
   if (samplingFrequencyIndex > 12) return null
-  if (frameLength < 7) return null
+  if (frameLength < (protectionAbsent ? 7 : 9)) return null
 
   const header: AdtsHeader = {
     syncWord: 0xFFF,
@@ -102,6 +108,91 @@ function parseAdtsHeader(data: Uint8Array, offset: number): AdtsHeader | null {
   }
 
   return header
+}
+
+/** The length of the ID3v2 tag at `at`, or 0 when there is none. */
+function id3v2Length(bytes: Uint8Array, at: number): number {
+  if (at + 10 > bytes.length || bytes[at] !== 0x49 || bytes[at + 1] !== 0x44 || bytes[at + 2] !== 0x33)
+    return 0
+  const size = ((bytes[at + 6] & 0x7F) << 21) | ((bytes[at + 7] & 0x7F) << 14) | ((bytes[at + 8] & 0x7F) << 7) | (bytes[at + 9] & 0x7F)
+  return 10 + size + (bytes[at + 5] & 0x10 ? 10 : 0)
+}
+
+/** Where the data starts after its ID3v2 tags: HLS audio segments carry one, as ffmpeg can be told to write. */
+function skipId3(bytes: Uint8Array): number {
+  let at = 0
+  for (let length = id3v2Length(bytes, at); length; length = id3v2Length(bytes, at)) at += length
+  return at
+}
+
+/** Whether two headers are of one stream: what a frame that follows another must share with it. */
+function sameAdtsStream(a: AdtsHeader, b: AdtsHeader): boolean {
+  return a.id === b.id && a.profile === b.profile && a.samplingFrequencyIndex === b.samplingFrequencyIndex && a.channelConfiguration === b.channelConfiguration
+}
+
+/** A header the next frame confirms (or that ends the data): what tells a frame from bytes that look like one. */
+function confirmedAdtsHeader(bytes: Uint8Array, at: number): AdtsHeader | null {
+  const header = parseAdtsHeader(bytes, at)
+  if (!header)
+    return null
+  const next = at + header.frameLength
+  if (next + 7 > bytes.length)
+    return next <= bytes.length ? header : null
+  const following = parseAdtsHeader(bytes, next)
+  return following && sameAdtsStream(header, following) ? header : null
+}
+
+/** How far into the data the first frame may start: tags padded with zeros, a little junk. */
+const SEARCH_LIMIT = 64 * 1024
+
+/** The first ADTS frame of the data, after its ID3v2 tags. */
+function firstAdtsFrame(bytes: Uint8Array): { at: number, header: AdtsHeader } | null {
+  const start = skipId3(bytes)
+  for (let at = start; at < Math.min(bytes.length - 7, start + SEARCH_LIMIT); at++) {
+    if (bytes[at] !== 0xFF)
+      continue
+    const header = confirmedAdtsHeader(bytes, at)
+    if (header)
+      return { at, header }
+  }
+  return null
+}
+
+/** Whether the data is an ADTS stream: a frame the next one confirms, at the start or after ID3v2 tags. */
+export function isAdts(bytes: Uint8Array): boolean {
+  const start = skipId3(bytes)
+  if (start === 0 && bytes[0] !== 0xFF)
+    return false
+  return firstAdtsFrame(bytes) !== null
+}
+
+/**
+ * The frames of an ADTS stream, headers and all, as a decoder takes them.
+ * Tags and junk between frames are passed over, and a header in them counts
+ * only when the frame after it confirms it; a frame the data ends inside is
+ * left out. Every frame is of the first frame's stream.
+ */
+export function readAdtsFrames(bytes: Uint8Array): { frames: Uint8Array[], header: AdtsHeader } {
+  const first = firstAdtsFrame(bytes)
+  if (!first)
+    throw new Error('No ADTS frames found')
+  const frames: Uint8Array[] = []
+  let at = first.at
+  let synced = true
+  while (at + 7 <= bytes.length) {
+    const header = synced ? parseAdtsHeader(bytes, at) : confirmedAdtsHeader(bytes, at)
+    if (header && sameAdtsStream(header, first.header)) {
+      if (at + header.frameLength > bytes.length)
+        break
+      frames.push(bytes.subarray(at, at + header.frameLength))
+      at += header.frameLength
+      synced = true
+      continue
+    }
+    synced = false
+    at++
+  }
+  return { frames, header: first.header }
 }
 
 function createAdtsHeader(
@@ -156,72 +247,46 @@ export class AacDemuxer extends Demuxer {
 
   async init(): Promise<void> {
     return this.initOnce(async () => {
-
-      await this.scanFrames()
-
-      if (this.frames.length > 0) {
-        const firstFrame = this.frames[0]
-        const lastFrame = this.frames[this.frames.length - 1]
-
-        this.sampleRate = AAC_SAMPLE_RATES[firstFrame.header.samplingFrequencyIndex] ?? 44100
-        this.channels = firstFrame.header.channelConfiguration || 2
-        this.profile = AAC_PROFILES[firstFrame.header.profile] ?? 'AAC-LC'
-
-        const track: AudioTrack = {
-          type: 'audio',
-          id: 1,
-          index: 0,
-          codec: 'aac',
-          sampleRate: this.sampleRate,
-          channels: this.channels,
-          isDefault: true,
-        }
-
-        this._tracks = [track]
-
-        // AAC uses 1024 samples per frame
-        const samplesPerFrame = 1024
-        this._duration = lastFrame.timestamp + (samplesPerFrame / this.sampleRate)
-      }
-
       this._metadata = {}
-    })
-  }
-
-  private async scanFrames(): Promise<void> {
-    this.reader.position = 0
-    const fileSize = await this.reader.getSize() ?? 0
-    let timestamp = 0
-    const samplesPerFrame = 1024
-
-    while (this.reader.position < fileSize - 7) {
-      const pos = this.reader.position
-      const headerBytes = await this.reader.readBytes(9)
-      if (!headerBytes) break
-
-      const header = parseAdtsHeader(headerBytes, 0)
-      if (!header) {
-        // Not a valid frame, scan forward
-        this.reader.position = pos + 1
-        continue
+      const size = await this.reader.getSize() ?? 0
+      this.reader.position = 0
+      const data = size ? await this.reader.readBytes(size) : null
+      let found: ReturnType<typeof readAdtsFrames>
+      try {
+        found = data ? readAdtsFrames(data) : null!
       }
+      catch {
+        return
+      }
+      if (!found?.frames.length)
+        return
 
-      // Read full frame
-      this.reader.position = pos
-      const frameData = await this.reader.readBytes(header.frameLength)
-      if (!frameData) break
+      const { header } = found
+      this.sampleRate = AAC_SAMPLE_RATES[header.samplingFrequencyIndex] ?? 44100
+      // Channel configuration 0 leaves the layout to the stream; two is the likeliest.
+      this.channels = header.channelConfiguration || 2
+      this.profile = AAC_PROFILES[header.profile] ?? 'AAC-LC'
 
-      const sampleRate = AAC_SAMPLE_RATES[header.samplingFrequencyIndex] ?? 44100
-
-      this.frames.push({
-        header,
-        data: frameData,
-        offset: pos,
-        timestamp,
+      const frameDuration = SAMPLES_PER_FRAME / this.sampleRate
+      let bytes = 0
+      found.frames.forEach((frame, i) => {
+        bytes += frame.length
+        this.frames.push({ header: parseAdtsHeader(frame, 0)!, data: frame, offset: frame.byteOffset - data!.byteOffset, timestamp: i * frameDuration })
       })
+      this._duration = this.frames.length * frameDuration
 
-      timestamp += samplesPerFrame / sampleRate
-    }
+      const track: AudioTrack = {
+        type: 'audio',
+        id: 1,
+        index: 0,
+        codec: 'aac',
+        sampleRate: this.sampleRate,
+        channels: this.channels,
+        bitrate: Math.round(bytes * 8 / this._duration),
+        isDefault: true,
+      }
+      this._tracks = [track]
+    })
   }
 
   async readPacket(trackId: number): Promise<EncodedPacket | null> {
@@ -232,13 +297,10 @@ export class AacDemuxer extends Demuxer {
     const frame = this.frames[this.currentFrameIndex]
     this.currentFrameIndex++
 
-    const sampleRate = AAC_SAMPLE_RATES[frame.header.samplingFrequencyIndex] ?? 44100
-    const samplesPerFrame = 1024
-
     return {
       data: frame.data,
       timestamp: frame.timestamp,
-      duration: samplesPerFrame / sampleRate,
+      duration: SAMPLES_PER_FRAME / this.sampleRate,
       isKeyframe: true,
       trackId: 1,
     }
@@ -313,12 +375,21 @@ export class AacInputFormat extends InputFormat {
 
   async canRead(source: Source): Promise<boolean> {
     const reader = Reader.fromSource(source)
+    const size = await reader.getSize()
+    if (!size)
+      return false
+    // Enough for the tags HLS and ffmpeg put first, and two frames after them.
     reader.position = 0
-    const header = await reader.readBytes(4)
-    if (!header) return false
-
-    // Check for ADTS sync word
-    return header[0] === 0xFF && (header[1] & 0xF6) === 0xF0
+    const head = await reader.readBytes(Math.min(size, HEAD_LENGTH))
+    if (!head)
+      return false
+    const tags = skipId3(head)
+    if (tags + 16 > head.length && head.length < size) {
+      reader.position = 0
+      const longer = await reader.readBytes(Math.min(size, tags + HEAD_LENGTH))
+      return longer ? isAdts(longer) : false
+    }
+    return isAdts(head)
   }
 
   createDemuxer(source: Source): Demuxer {

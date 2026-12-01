@@ -27,6 +27,12 @@ For a track from another container, `createAacDecoder(track)` takes the
 decoder. An ADTS header on a packet is skipped automatically, so MPEG-TS and
 ADTS packets work alongside MP4 and Matroska ones.
 
+Reading an ADTS file passes over the ID3 tags in front of it, as HLS audio
+segments and ffmpeg write them, and junk between frames: a header counts only
+when the next frame confirms it. A frame the file ends inside is left out. The
+track's bitrate is the average. `readAdtsFrames` gives the frames and
+`isAdts` tells an ADTS file.
+
 Also here: `AacDemuxer`, `AacMuxer`, `AacInputFormat`, `AacOutputFormat`,
 `parseAdtsHeader`, `createAdtsHeader`, `parseAacAudioSpecificConfig`.
 
