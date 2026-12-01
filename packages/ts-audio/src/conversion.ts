@@ -108,7 +108,8 @@ export class Conversion {
       this.totalDuration -= this.options.startTime
     }
 
-    // Create output track
+    // The whole stream keeps its trim; a cut between packets has none to keep.
+    const whole = this.options.startTime === undefined && this.options.endTime === undefined
     const outputTrack = this.output.addAudioTrack({
       codec: this.options.audioCodec ?? track.codec,
       sampleRate: this.options.sampleRate ?? track.sampleRate,
@@ -117,6 +118,7 @@ export class Conversion {
       bitDepth: this.options.bitDepth ?? track.bitDepth,
       bitrate: this.options.audioBitrate ?? track.bitrate,
       codecDescription: track.codecDescription,
+      ...(whole ? { trimStart: track.trimStart, trimmedDuration: track.trimmedDuration } : {}),
     })
 
     this.outputTrackId = outputTrack.id

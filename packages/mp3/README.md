@@ -30,8 +30,17 @@ For a track inside another container, `createMp3Decoder(track)` returns a packet
 decoder; a packet may hold one frame or a run of bytes that frames cross.
 `@ts-audio/core` loads it for you when a file needs it.
 
-Also here: `Mp3Demuxer`, `Mp3Muxer`, `Mp3InputFormat`, `Mp3OutputFormat`, and the
-ID3 types.
+`Mp3Demuxer` reads the same frames the decoder does and leaves the Xing frame
+out of the packets. A track's duration is the decoded length to the sample,
+and its `trimStart` and `trimmedDuration` carry LAME's numbers to whatever
+decodes the packets. A VBR track gives its average bitrate. `Mp3Muxer` writes
+a fresh Xing (VBR) or Info (CBR) frame before the audio. It holds the frame
+count, the byte count and a seek table, and LAME's delay and padding when the
+track has a trim. So a copy plays gapless, by this decoder and by Apple's.
+`makeMp3InfoFrame` builds that frame, and `mp3Trim` gives the samples a tag
+leaves.
+
+Also here: `Mp3InputFormat`, `Mp3OutputFormat`, and the ID3 types.
 
 ## License
 

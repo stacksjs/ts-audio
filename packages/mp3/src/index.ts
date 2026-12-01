@@ -6,6 +6,8 @@
 import type { Source, Target, AudioTrack, EncodedPacket, AudioMetadata, ID3v1Tag, ID3v2Tag, ID3v2Frame, AudioCodec } from '@ts-audio/core'
 import { InputFormat, OutputFormat, Demuxer, Muxer, Reader, PICTURE_TYPES } from '@ts-audio/core'
 import { decodeId3Text, encodeId3v2, parseId3CommentFrame, parseId3PictureFrame, parseId3UserTextFrame } from './id3'
+import type { StreamInfo } from './mp3-audio'
+import { DECODER_DELAY, makeMp3InfoFrame, mp3Trim, readMp3Frames } from './mp3-audio'
 
 // MPEG Audio version
 const MPEG_VERSIONS = ['MPEG2.5', null, 'MPEG2', 'MPEG1'] as const
@@ -433,63 +435,72 @@ export class Mp3Demuxer extends Demuxer {
         }
       }
 
-      // Scan for MP3 frames
-      await this.scanFrames()
+      const info = await this.scanFrames()
 
       // Build track info
       if (this.frames.length > 0) {
         const firstFrame = this.frames[0]
-        const lastFrame = this.frames[this.frames.length - 1]
+        const { sampleRate, samplesPerFrame } = firstFrame.header
+        // The samples the decoder gives, so the duration is what plays: the
+        // filterbank's delay and, from LAME's tag, the encoder's delay and padding left out.
+        const { skip, length } = mp3Trim(info, this.frames.length * samplesPerFrame)
+        const bytes = this.frames.reduce((n, frame) => n + frame.data.length, 0)
+        const constant = this.frames.every(frame => frame.header.bitrate === firstFrame.header.bitrate)
 
         const track: AudioTrack = {
           type: 'audio',
           id: 1,
           index: 0,
           codec: 'mp3',
-          sampleRate: firstFrame.header.sampleRate,
+          sampleRate,
           channels: firstFrame.header.channels,
-          bitrate: firstFrame.header.bitrate,
+          // A VBR stream's first frame says nothing of the rest.
+          bitrate: constant ? firstFrame.header.bitrate : Math.round(bytes * 8 * sampleRate / (this.frames.length * samplesPerFrame)),
           isDefault: true,
+          trimStart: skip / sampleRate,
+          trimmedDuration: length / sampleRate,
         }
 
         this._tracks = [track]
-        this._duration = lastFrame.timestamp + (lastFrame.header.samplesPerFrame / lastFrame.header.sampleRate)
+        this._duration = length / sampleRate
       }
 
       this._metadata = convertID3ToMetadata(this.id3v1, this.id3v2)
     })
   }
 
-  private async scanFrames(): Promise<void> {
+  /**
+   * The frames between the tags, found as the decoder finds them -- each one
+   * confirmed by the next, so bytes that only look like a header are passed
+   * over -- and without the Xing, Info or VBRI frame, which is not sound.
+   * Returns what that frame says.
+   */
+  private async scanFrames(): Promise<StreamInfo | null> {
     this.reader.position = this.audioDataStart
+    const data = await this.reader.readBytes(this.audioDataEnd - this.audioDataStart)
+    if (!data)
+      return null
+    let found: ReturnType<typeof readMp3Frames>
+    try {
+      found = readMp3Frames(data)
+    }
+    catch {
+      return null
+    }
     let timestamp = 0
-
-    while (this.reader.position < this.audioDataEnd - 4) {
-      const pos = this.reader.position
-      const headerBytes = await this.reader.readBytes(4)
-      if (!headerBytes) break
-
-      const header = parseFrameHeader(headerBytes, 0)
-      if (!header) {
-        // Not a valid frame, scan forward
-        this.reader.position = pos + 1
+    for (const frameData of found.frames) {
+      const header = parseFrameHeader(frameData, 0)
+      if (!header)
         continue
-      }
-
-      // Read full frame
-      this.reader.position = pos
-      const frameData = await this.reader.readBytes(header.frameSize)
-      if (!frameData) break
-
       this.frames.push({
         header,
         data: frameData,
-        offset: pos,
+        offset: this.audioDataStart + frameData.byteOffset - data.byteOffset,
         timestamp,
       })
-
       timestamp += header.samplesPerFrame / header.sampleRate
     }
+    return found.info
   }
 
   async readPacket(trackId: number): Promise<EncodedPacket | null> {
@@ -546,6 +557,24 @@ export class Mp3Muxer extends Muxer {
     // The ID3v2 tag is written with the frames, once the tags are final.
   }
 
+  /**
+   * LAME's delay and padding for the track's trim, when it has one beyond
+   * the filterbank's delay that every decoder drops anyway.
+   */
+  private gapless(): { delay: number, padding: number } | undefined {
+    const config = this.tracks[0]?.config
+    const header = this.packets.length ? parseFrameHeader(this.packets[0], 0) : null
+    if (!header || config?.trimStart === undefined || config.trimmedDuration === undefined)
+      return undefined
+    const rate = header.sampleRate
+    const total = this.packets.length * header.samplesPerFrame
+    const delay = Math.round(config.trimStart * rate) - DECODER_DELAY
+    const padding = total - delay - Math.round(config.trimmedDuration * rate)
+    if (delay === 0 && padding <= DECODER_DELAY)
+      return undefined
+    return { delay, padding }
+  }
+
   protected async writeAudioPacket(_track: unknown, packet: EncodedPacket): Promise<void> {
     this.packets.push(packet.data)
   }
@@ -555,6 +584,9 @@ export class Mp3Muxer extends Muxer {
     const tag = encodeId3v2(this.metadata)
     if (tag)
       await this.writer.writeBytes(tag)
+    const info = makeMp3InfoFrame(this.packets, this.gapless())
+    if (info)
+      await this.writer.writeBytes(info)
     for (const packet of this.packets) {
       await this.writer.writeBytes(packet)
     }
@@ -611,6 +643,6 @@ export type { Mp3FrameHeader, Mp3Frame, ID3v1Tag, ID3v2Tag, ID3v2Frame }
 export { Mp3DecodeError, Mp3Decoder, mp3SideInfoLength, parseMp3Header } from './mp3-decoder'
 /** The decoder's view of a frame header: numeric version and layer, `frameLength` and `samples`, as `parseMp3Header` reads them. The demuxer's `Mp3FrameHeader` above describes the same bytes for a reader rather than a decoder. */
 export type { Mp3FrameHeader as Mp3DecoderFrameHeader } from './mp3-decoder'
-export { createMp3Decoder, decodeMp3File, isMp3, readMp3Frames } from './mp3-audio'
+export { createMp3Decoder, decodeMp3File, isMp3, makeMp3InfoFrame, mp3Trim, readMp3Frames } from './mp3-audio'
 export { encodeId3v2 } from './id3'
 export type { DecodeMp3Options, StreamInfo } from './mp3-audio'

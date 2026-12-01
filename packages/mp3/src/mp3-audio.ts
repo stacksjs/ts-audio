@@ -16,7 +16,7 @@ import { AudioTooLongError, UnsupportedAudioCodecError } from '@ts-audio/core'
 import { Mp3DecodeError, Mp3Decoder, mp3SideInfoLength, parseMp3Header } from './mp3-decoder'
 
 /** The decoder's own delay, which LAME's encoder delay leaves out: 528 samples of filterbank, plus one. */
-const DECODER_DELAY = 529
+export const DECODER_DELAY = 529
 
 /** The length of the ID3v2 tag at `at`, or 0 when there is none. */
 function id3v2Length(bytes: Uint8Array, at: number): number {
@@ -82,7 +82,7 @@ export interface StreamInfo {
   hasGapless: boolean
 }
 
-function readInfoFrame(frame: Uint8Array, header: Mp3FrameHeader): StreamInfo | null {
+export function readInfoFrame(frame: Uint8Array, header: Mp3FrameHeader): StreamInfo | null {
   const text = (at: number, length: number): string => String.fromCharCode(...frame.subarray(at, at + length))
   if (frame.length >= 40 && text(36, 4) === 'VBRI')
     return { delay: 0, padding: 0, hasGapless: false }
@@ -139,6 +139,95 @@ export function readMp3Frames(bytes: Uint8Array): { frames: Uint8Array[], header
   return { frames, header: first.header, info }
 }
 
+/**
+ * Which of a stream's `total` decoded samples are the sound: the filterbank's
+ * own delay always goes, as Apple's decoder drops it, and LAME's tag adds the
+ * encoder's delay and padding.
+ */
+export function mp3Trim(info: StreamInfo | null, total: number): { skip: number, length: number } {
+  const skip = Math.min(total, (info?.hasGapless ? info.delay : 0) + DECODER_DELAY)
+  const length = Math.max(0, info?.hasGapless ? Math.min(total - skip, total - info.delay - info.padding) : total - skip)
+  return { skip, length }
+}
+
+/** CRC-16 as LAME's tag uses it (polynomial 0x8005, reflected). */
+function lameCrc(bytes: Uint8Array, crc = 0): number {
+  for (const byte of bytes) {
+    crc ^= byte
+    for (let bit = 0; bit < 8; bit++) crc = crc & 1 ? (crc >>> 1) ^ 0xA001 : crc >>> 1
+  }
+  return crc
+}
+
+/**
+ * The Xing (VBR) or Info (CBR) frame to put before `frames`: their count,
+ * their bytes and a seek table, which players read the length and seek by,
+ * and -- when `gapless` is given -- LAME's encoder delay and padding, so the
+ * stream plays without the encoder's silence at either end. Null when the
+ * frames are not Layer III, or the numbers do not fit LAME's 12 bits.
+ */
+export function makeMp3InfoFrame(frames: Uint8Array[], gapless?: { delay: number, padding: number }): Uint8Array | null {
+  const first = frames.length ? parseMp3Header(frames[0], 0) : null
+  if (!first || first.layer !== 3)
+    return null
+  if (gapless && !(gapless.delay >= 0 && gapless.delay <= 4095 && gapless.padding >= 0 && gapless.padding <= 4095))
+    gapless = undefined
+
+  const side = mp3SideInfoLength({ ...first, hasCrc: false })
+  const xingAt = 4 + side
+  // "Xing" and flags, frame count, byte count, the 100-entry seek table; then LAME's 36 bytes.
+  const needed = xingAt + 16 + 100 + (gapless ? 36 : 0)
+  let header: Uint8Array | null = null
+  let length = 0
+  for (let index = 1; index < 15 && !header; index++) {
+    // The stream's own header, without CRC or padding, at the smallest bitrate that holds it all.
+    const candidate = Uint8Array.of(0xFF, frames[0][1] | 0x01, (index << 4) | (frames[0][2] & 0x0D), frames[0][3])
+    const parsed = parseMp3Header(candidate, 0)
+    if (parsed && parsed.frameLength >= needed) {
+      header = candidate
+      length = parsed.frameLength
+    }
+  }
+  if (!header)
+    return null
+
+  const frame = new Uint8Array(length)
+  const view = new DataView(frame.buffer)
+  frame.set(header)
+  const bitrates = new Set(frames.map(f => f[2] >> 4))
+  frame.set([...(bitrates.size === 1 ? 'Info' : 'Xing')].map(c => c.charCodeAt(0)), xingAt)
+  view.setUint32(xingAt + 4, 0x07) // frames, bytes, seek table
+  view.setUint32(xingAt + 8, frames.length)
+  const audioBytes = frames.reduce((n, f) => n + f.length, 0)
+  const totalBytes = length + audioBytes
+  view.setUint32(xingAt + 12, totalBytes)
+  // Entry i: where in the stream, out of 256, the frame i% of the way through starts.
+  const starts: number[] = []
+  let offset = length
+  for (const f of frames) {
+    starts.push(offset)
+    offset += f.length
+  }
+  for (let i = 0; i < 100; i++) frame[xingAt + 16 + i] = Math.min(255, Math.floor(starts[Math.floor(i * frames.length / 100)] * 256 / totalBytes))
+
+  if (gapless) {
+    // LAME's tag: the decoders that read delay and padding (ffmpeg, Apple's,
+    // this one) know it by the "LAME" it starts with. Only the fields they
+    // read are filled; the rest describe an encode this was not.
+    const p = xingAt + 116
+    frame.set([...'LAME'].map(c => c.charCodeAt(0)), p)
+    frame[p + 21] = gapless.delay >> 4
+    frame[p + 22] = ((gapless.delay & 0x0F) << 4) | (gapless.padding >> 8)
+    frame[p + 23] = gapless.padding & 0xFF
+    view.setUint32(p + 28, totalBytes)
+    let music = 0
+    for (const f of frames) music = lameCrc(f, music)
+    view.setUint16(p + 32, music)
+    view.setUint16(p + 34, lameCrc(frame.subarray(0, p + 34)))
+  }
+  return frame
+}
+
 export interface DecodeMp3Options {
   signal?: AbortSignal
   maxDurationSeconds?: number
@@ -153,9 +242,7 @@ export function decodeMp3File(bytes: Uint8Array, options: DecodeMp3Options = {})
   const channelCount = header.channels
   const total = frames.length * header.samples
   const channels = Array.from({ length: channelCount }, () => new Float32Array(total))
-  // The filterbank's own delay always goes, as Apple's decoder drops it; LAME's tag adds the encoder's delay and padding.
-  const skip = Math.min(total, (info?.hasGapless ? info.delay : 0) + DECODER_DELAY)
-  const length = Math.max(0, info?.hasGapless ? Math.min(total - skip, total - info.delay - info.padding) : total - skip)
+  const { skip, length } = mp3Trim(info, total)
   const limit = options.maxDurationSeconds !== undefined ? options.maxDurationSeconds * header.sampleRate : Infinity
   let damaged = 0
   let firstError: Error | null = null

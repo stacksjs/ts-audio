@@ -138,6 +138,10 @@ export interface AudioTrackConfig {
   sampleFormat?: SampleFormat
   bitrate?: number
   codecDescription?: Uint8Array
+  /** The packets' encoder priming, as on `AudioTrack`, for a container that records it (MP3's LAME tag). */
+  trimStart?: number
+  /** Seconds to keep after `trimStart`, as on `AudioTrack`. */
+  trimmedDuration?: number
 }
 
 // Output track
