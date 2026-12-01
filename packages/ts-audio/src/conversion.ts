@@ -184,7 +184,11 @@ export class Conversion {
       throw new Error(`Mixing to ${channels} channels is not supported; to mono or stereo is`)
 
     if (codec === 'pcm') {
-      const depth = this.options.bitDepth ?? (WAV_DEPTHS.includes(track.bitDepth ?? 0) ? track.bitDepth! : 16)
+      // A named layout says its depth; plain "pcm" leaves it to bitDepth or the source.
+      const named = pcmCodecDepth(target)
+      if (named !== undefined && this.options.bitDepth !== undefined && this.options.bitDepth !== named)
+        throw new Error(`${target} is ${named}-bit, but a bit depth of ${this.options.bitDepth} was asked for`)
+      const depth = named ?? this.options.bitDepth ?? (WAV_DEPTHS.includes(track.bitDepth ?? 0) ? track.bitDepth! : 16)
       if (!WAV_DEPTHS.includes(depth))
         throw new Error(`WAV is written at 8, 16, 24 or 32 bits, not ${depth}`)
       return { codec, bitDepth: depth }
@@ -406,6 +410,20 @@ export async function convert(
 
 /** The integer depths WAV is written at. */
 const WAV_DEPTHS: readonly number[] = [8, 16, 24, 32]
+
+/**
+ * The depth a PCM codec name asks the WAV encoder for, or undefined for plain
+ * "pcm". The encoder writes integer PCM only, little-endian as WAV is, so any
+ * other layout is refused by name rather than written as something else.
+ */
+function pcmCodecDepth(codec: string): number | undefined {
+  if (codec === 'pcm')
+    return undefined
+  const match = /^pcm_(?:u8|s(16|24|32)le)$/.exec(codec)
+  if (!match)
+    throw new Error(`WAV is written as integer PCM (pcm_u8, pcm_s16le, pcm_s24le or pcm_s32le); writing ${codec} is not supported`)
+  return match[1] ? Number(match[1]) : 8
+}
 
 /** The codec a container is first meant for: what to encode into when none is named. */
 function naturalCodec(format: OutputFormat): string | null {
