@@ -44,16 +44,22 @@ ts-audio metadata album.flac --json
 
 ## extract
 
-Pull the audio data out of a container.
+Write the audio track into a file of its own, in the container its codec is
+played from: MP3 to `.mp3`, AAC to `.aac`, FLAC to `.flac`, Opus to `.opus`,
+Vorbis to `.ogg`, PCM to `.wav`. The packets are copied, not re-encoded.
 
 ```bash
-ts-audio extract song.ogg --output raw.opus --raw
+ts-audio extract song.ogg                    # song.opus, beside it
+ts-audio extract song.mp3 --output frames.raw --raw
 ```
 
 | Option | Meaning |
 | --- | --- |
-| `--output <file>` | where to write |
-| `--raw` | the packets alone, with no container |
+| `--output <file>` | where to write; by default the input's name with the codec's extension |
+| `--raw` | the packets alone, with no container (`<name>.raw` by default) |
+
+It will not write over its input. Where the input already is just the track,
+give `--output` to write a copy.
 
 ## formats
 
@@ -78,17 +84,21 @@ ts-audio convert in.wav out.wav --start 00:00:10 --end 00:00:20
 
 | Option | Meaning |
 | --- | --- |
-| `--start <time>` | seconds, or `HH:MM:SS` |
-| `--end <time>` | seconds, or `HH:MM:SS` |
+| `--start <time>` | seconds, `MM:SS` or `HH:MM:SS`; seconds may have a fraction |
+| `--end <time>` | the same; it must come after `--start` |
 | `--sample-rate <rate>` | resample to this rate |
 | `--channels <n>` | mix to mono or stereo |
 | `--normalize` | raise the loudest sample to full scale |
-| `--codec <codec>` | `pcm` or `flac`, if not what the extension implies |
+| `--codec <codec>` | `flac`, `pcm`, or a WAV layout: `pcm_u8`, `pcm_s16le`, `pcm_s24le`, `pcm_s32le` |
 | `--verbose` | show progress |
 
-The output's extension says what to write. WAV and FLAC can be written from
-anything ts-audio decodes; MP3, AAC and Ogg can only be copied into, from a
-source already in that codec.
+The output's extension says what to write: `.wav`, `.flac`, `.mp3`, `.aac`,
+`.ogg` or `.oga`, or `.opus`, which is Ogg holding Opus and nothing else. WAV
+and FLAC can be written from anything ts-audio decodes; MP3, AAC and Ogg can
+only be copied into, from a source already in that codec.
+
+Options are checked before anything is read: a time or number that is not
+one, an end before the start, or an output that is the input, is refused.
 
 What it refuses, and says so:
 

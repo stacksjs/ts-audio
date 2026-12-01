@@ -48,7 +48,8 @@ await build({
     '@ts-audio/ogg',
     '@ts-audio/opus',
     '@ts-audio/vorbis',
-    '@stacksjs/clapp',
+    // clapp is bundled: it is a dev dependency, so an install of this
+    // package never has it, and 0.2.0's command failed on that import.
   ],
 })
 
