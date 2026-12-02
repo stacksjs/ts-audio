@@ -88,8 +88,12 @@ export class Conversion {
     // Copying is lossless and fast, and keeps the source's own bitstream, so
     // it is preferred whenever it gives the same result. Only when the audio
     // has to change -- a codec, a rate, a level -- or the container cannot
-    // carry the source's codec, is it decoded and encoded again.
-    if (!this.canCopy(track)) {
+    // carry the source's codec, is it decoded and encoded again. FLAC cut to
+    // a time range is too: its blocks are thousands of samples long, and a
+    // lossless re-encode cuts to the sample.
+    const cut = this.options.startTime !== undefined || this.options.endTime !== undefined
+    const exactCut = cut && track.codec === 'flac' && this.output.getFormat().name === 'flac'
+    if (exactCut || !this.canCopy(track)) {
       this.mode = 'transcode'
       this.plan = this.planTranscode(track)
       return
@@ -304,14 +308,12 @@ export class Conversion {
    * Process a single packet
    */
   private async processPacket(packet: EncodedPacket): Promise<boolean> {
-    // Check time range
-    if (this.options.endTime !== undefined && packet.timestamp > this.options.endTime) {
+    const cut = this.cutPacket(packet)
+    if (cut === 'stop')
       return false
-    }
-
-    if (this.options.startTime !== undefined && packet.timestamp < this.options.startTime) {
-      return true // Skip but continue
-    }
+    if (!cut)
+      return true
+    packet = cut
 
     // Write to output
     await this.output.writePacket(this.outputTrackId!, packet)
@@ -326,6 +328,36 @@ export class Conversion {
     this.reportProgress()
 
     return true
+  }
+
+  /**
+   * The part of a packet the time range keeps, counted in samples so that a
+   * boundary that falls on a sample is not lost to rounding. A compressed
+   * packet is kept whole when any of it is in range, so the copy holds all
+   * that was asked for; PCM is cut to the sample. 'stop' once past the end.
+   */
+  private cutPacket(packet: EncodedPacket): EncodedPacket | null | 'stop' {
+    const { startTime, endTime } = this.options
+    if (startTime === undefined && endTime === undefined)
+      return packet
+    const rate = this.inputTrack!.sampleRate
+    const first = Math.round(packet.timestamp * rate)
+    const count = Math.round((packet.duration ?? 0) * rate)
+    const from = startTime !== undefined ? Math.round(startTime * rate) : -Infinity
+    const to = endTime !== undefined ? Math.round(endTime * rate) : Infinity
+    if (first >= to)
+      return 'stop'
+    if (first + Math.max(count, 1) <= from)
+      return null
+    const pcm = this.inputTrack!.codec.startsWith('pcm')
+    if (!pcm || count <= 0 || packet.data.length % count !== 0)
+      return packet
+    const frame = packet.data.length / count
+    const head = Math.max(0, from - first)
+    const tail = Math.min(count, to - first)
+    if (head === 0 && tail === count)
+      return packet
+    return { ...packet, data: packet.data.subarray(head * frame, tail * frame), timestamp: (first + head) / rate, duration: (tail - head) / rate }
   }
 
   /**

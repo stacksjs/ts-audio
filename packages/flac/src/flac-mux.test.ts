@@ -40,10 +40,27 @@ describe('FLAC remuxing', () => {
   })
 
   test('leaves the MD5 unset when frames were dropped, rather than keep a signature that is no longer true', async () => {
-    const trimmed = await remux('voice-flac-mono.flac', { startTime: 0.5, endTime: 1.5 })
+    // Some of the frames, written straight to the muxer.
+    const input = createInput(fixture('voice-flac-mono.flac'))
+    const track = (await input.getPrimaryTrack())!
+    const output = new Output({ format: new FlacOutputFormat() })
+    const { id } = output.addAudioTrack({ ...track, codecDescription: track.codecDescription })
+    let n = 0
+    for await (const packet of input.packets(track.id)) {
+      if (n++ % 2 === 0)
+        await output.writePacket(id, packet)
+    }
+    const trimmed = await output.finalize()
     const { streamInfo } = readFlacMetadata(trimmed)
     expect(Number(streamInfo.totalSamples)).toBeLessThan(101_842)
     expect(hex(streamInfo.md5)).toBe('0'.repeat(32))
+  })
+
+  test('a cut from a file is encoded again, to the sample, with the MD5 of what it holds', async () => {
+    const trimmed = await remux('voice-flac-mono.flac', { startTime: 0.5, endTime: 1.5 })
+    const { streamInfo } = decodeFlacFile(trimmed)
+    expect(Number(streamInfo.totalSamples)).toBe(44_100)
+    expect(hex(streamInfo.md5)).not.toBe('0'.repeat(32))
   })
 
   test.skipIf(!Bun.which('flac'))('writes files libFLAC accepts, whole or trimmed', async () => {

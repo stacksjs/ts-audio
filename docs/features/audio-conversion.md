@@ -75,9 +75,11 @@ When re-encoding:
 | `fadeIn`, `fadeOut` | seconds |
 | `audioCodec` | `pcm` or `flac`, when the extension leaves it open |
 
-When copying, only `startTime` and `endTime` apply, and they cut between
-packets — so a copied trim lands on a packet boundary, where a re-encoded one is
-exact.
+When copying, only `startTime` and `endTime` apply. WAV is cut to the sample.
+Compressed packets cannot be split, so a copied trim keeps every packet the
+range touches: it holds all that was asked for, and up to a packet more at each
+end. FLAC trimmed to FLAC is decoded and encoded again instead, which is lossless
+and exact.
 
 ## What it refuses
 
