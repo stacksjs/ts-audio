@@ -86,6 +86,17 @@ export {
   tagYear,
 } from './tags'
 export type { VorbisCommentOptions } from './tags'
+export {
+  decodeId3Text,
+  encodeId3v2,
+  id3ToMetadata,
+  id3v2Length,
+  parseId3CommentFrame,
+  parseId3PictureFrame,
+  parseId3UserTextFrame,
+  parseId3v1,
+  parseId3v2,
+} from './id3'
 export type { DecodeAudioOptions, DecodeAudioPacketsOptions, DecodeAudioToWavOptions, DecodedWav } from './audio-decode'
 export {
   canDecodeAudioCodec,

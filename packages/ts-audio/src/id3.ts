@@ -1,14 +1,14 @@
 /**
- * ID3v2 frames past plain text: writing a whole tag, and reading the frames
- * whose bodies have more than one field (COMM, USLT, TXXX, APIC).
+ * ID3 tags, as MP3 files carry them and ADTS streams too: reading v1 and
+ * v2.2 to v2.4 into AudioMetadata, and writing a whole v2 tag.
  *
  * Tags are written as ID3v2.3, which every player reads; v2.4 is not
  * universally supported even now. Text is ISO-8859-1 when it is plain ASCII
  * and UTF-16 with a byte order mark otherwise -- the two encodings v2.3 has.
  */
 
-import type { AudioMetadata } from '@ts-audio/core'
-import { formatReplayGain, formatReplayPeak, tagYear } from '@ts-audio/core'
+import type { AudioMetadata, ID3v1Tag, ID3v2Frame, ID3v2Tag } from './types'
+import { formatReplayGain, formatReplayPeak, PICTURE_TYPES, tagYear } from './tags'
 
 const ENCODING_LATIN1 = 0
 const ENCODING_UTF16 = 1
@@ -96,6 +96,273 @@ export function parseId3PictureFrame(data: Uint8Array, v22: boolean): { mimeType
   const type = data[at]
   const [description, next] = readTerminated(data, at + 1, encoding)
   return { mimeType, type, description, data: data.subarray(next) }
+}
+
+/** The length of the ID3v2 tag at `at` in `bytes`, footer and all, or 0 when there is none. */
+export function id3v2Length(bytes: Uint8Array, at = 0): number {
+  if (at + 10 > bytes.length || bytes[at] !== 0x49 || bytes[at + 1] !== 0x44 || bytes[at + 2] !== 0x33)
+    return 0
+  const size = ((bytes[at + 6] & 0x7F) << 21) | ((bytes[at + 7] & 0x7F) << 14) | ((bytes[at + 8] & 0x7F) << 7) | (bytes[at + 9] & 0x7F)
+  return 10 + size + (bytes[at + 5] & 0x10 ? 10 : 0)
+}
+
+/** The ID3v1 tag in the last 128 bytes of `data`, or null when there is none. */
+export function parseId3v1(data: Uint8Array): ID3v1Tag | null {
+  if (data.length < 128) return null
+
+  const offset = data.length - 128
+  if (data[offset] !== 0x54 || data[offset + 1] !== 0x41 || data[offset + 2] !== 0x47) {
+    return null // "TAG" not found
+  }
+
+  const decoder = new TextDecoder('iso-8859-1' as 'utf-8')
+  const trimNull = (s: string) => s.replace(/\0+$/, '').trim()
+
+  const title = trimNull(decoder.decode(data.subarray(offset + 3, offset + 33)))
+  const artist = trimNull(decoder.decode(data.subarray(offset + 33, offset + 63)))
+  const album = trimNull(decoder.decode(data.subarray(offset + 63, offset + 93)))
+  const year = trimNull(decoder.decode(data.subarray(offset + 93, offset + 97)))
+  const comment = trimNull(decoder.decode(data.subarray(offset + 97, offset + 125)))
+
+  // Check for ID3v1.1 (track number in comment field)
+  let track: number | undefined
+  if (data[offset + 125] === 0 && data[offset + 126] !== 0) {
+    track = data[offset + 126]
+  }
+
+  const genre = data[offset + 127]
+
+  return { title, artist, album, year, comment, track, genre }
+}
+
+/** The ID3v2 tag at the start of `data`, its frames undecoded, or null when there is none or it is cut short. */
+export function parseId3v2(data: Uint8Array): ID3v2Tag | null {
+  if (data.length < 10) return null
+
+  // Check "ID3" header
+  if (data[0] !== 0x49 || data[1] !== 0x44 || data[2] !== 0x33) {
+    return null
+  }
+
+  const major = data[3]
+  const minor = data[4]
+  const flags = data[5]
+
+  // Syncsafe integer for size
+  const size = ((data[6] & 0x7F) << 21)
+    | ((data[7] & 0x7F) << 14)
+    | ((data[8] & 0x7F) << 7)
+    | (data[9] & 0x7F)
+
+  if (10 + size > data.length) return null
+
+  const frames: ID3v2Frame[] = []
+  let pos = 10
+
+  // Skip extended header if present
+  if (flags & 0x40) {
+    const extSize = ((data[pos] & 0x7F) << 21) |
+                    ((data[pos + 1] & 0x7F) << 14) |
+                    ((data[pos + 2] & 0x7F) << 7) |
+                    (data[pos + 3] & 0x7F)
+    pos += extSize
+  }
+
+  while (pos < 10 + size - 10) {
+    // Frame ID (4 bytes for v2.3+, 3 bytes for v2.2)
+    const frameIdLen = major >= 3 ? 4 : 3
+    const frameId = String.fromCharCode(...data.subarray(pos, pos + frameIdLen))
+
+    if (frameId[0] === '\0') break // Padding
+
+    pos += frameIdLen
+
+    // Frame size
+    let frameSize: number
+    if (major >= 4) {
+      // Syncsafe integer
+      frameSize = ((data[pos] & 0x7F) << 21) |
+                  ((data[pos + 1] & 0x7F) << 14) |
+                  ((data[pos + 2] & 0x7F) << 7) |
+                  (data[pos + 3] & 0x7F)
+      pos += 4
+    }
+    else if (major === 3) {
+      frameSize = (data[pos] << 24) | (data[pos + 1] << 16) | (data[pos + 2] << 8) | data[pos + 3]
+      pos += 4
+    }
+    else {
+      frameSize = (data[pos] << 16) | (data[pos + 1] << 8) | data[pos + 2]
+      pos += 3
+    }
+
+    // Frame flags (2 bytes for v2.3+)
+    let frameFlags = 0
+    if (major >= 3) {
+      frameFlags = (data[pos] << 8) | data[pos + 1]
+      pos += 2
+    }
+
+    if (frameSize <= 0 || pos + frameSize > 10 + size) break
+
+    const frameData = data.subarray(pos, pos + frameSize)
+    frames.push({ id: frameId, data: frameData, flags: frameFlags })
+
+    pos += frameSize
+  }
+
+  return { version: { major, minor }, flags, frames }
+}
+
+function id3v2FrameToString(frame: ID3v2Frame): string {
+  const data = frame.data
+  if (data.length === 0) return ''
+  return decodeId3Text(data.subarray(1), data[0]).replace(/\0+$/, '')
+}
+
+
+/** What the tags say, the v2 tag first and the v1 tag filling gaps. */
+export function id3ToMetadata(id3v1: ID3v1Tag | null, id3v2: ID3v2Tag | null): AudioMetadata {
+  const metadata: AudioMetadata = {}
+
+  // Process ID3v2 first (higher priority)
+  if (id3v2) {
+    for (const frame of id3v2.frames) {
+      const value = id3v2FrameToString(frame)
+      switch (frame.id) {
+        case 'TIT2':
+        case 'TT2':
+          metadata.title = value
+          break
+        case 'TPE1':
+        case 'TP1':
+          metadata.artist = value
+          break
+        case 'TALB':
+        case 'TAL':
+          metadata.album = value
+          break
+        case 'TPE2':
+        case 'TP2':
+          metadata.albumArtist = value
+          break
+        case 'TCOM':
+        case 'TCM':
+          metadata.composer = value
+          break
+        case 'TCON':
+        case 'TCO':
+          metadata.genre = value
+          break
+        case 'TYER':
+        case 'TYE':
+        case 'TDRC': {
+          const year = Number.parseInt(value, 10)
+          if (!Number.isNaN(year))
+            metadata.year = year
+          // v2.4's recording time is a full timestamp; keep it.
+          if (frame.id === 'TDRC' && value.length > 4)
+            metadata.date = value
+          break
+        }
+        case 'TRCK':
+        case 'TRK': {
+          const [trackNum, trackTotal] = value.split('/')
+          metadata.trackNumber = Number.parseInt(trackNum, 10)
+          if (trackTotal)
+            metadata.trackTotal = Number.parseInt(trackTotal, 10)
+          break
+        }
+        case 'TPOS':
+        case 'TPA': {
+          const [discNum, discTotal] = value.split('/')
+          metadata.discNumber = Number.parseInt(discNum, 10)
+          if (discTotal)
+            metadata.discTotal = Number.parseInt(discTotal, 10)
+          break
+        }
+        case 'COMM':
+        case 'COM':
+          // Several comments may sit side by side; the one with no
+          // description is the comment proper.
+          {
+            const comment = parseId3CommentFrame(frame.data)
+            if (comment.description === '' || metadata.comment === undefined)
+              metadata.comment = comment.text
+          }
+          break
+        case 'USLT':
+        case 'ULT':
+          metadata.lyrics = parseId3CommentFrame(frame.data).text
+          break
+        case 'TXXX':
+        case 'TXX': {
+          const { description, value: text } = parseId3UserTextFrame(frame.data)
+          const name = description.toUpperCase()
+          const number = Number.parseFloat(text.replace(/ dB$/i, ''))
+          if (name.startsWith('REPLAYGAIN_') && !Number.isNaN(number)) {
+            metadata.replayGain ??= {}
+            if (name === 'REPLAYGAIN_TRACK_GAIN') metadata.replayGain.trackGain = number
+            else if (name === 'REPLAYGAIN_TRACK_PEAK') metadata.replayGain.trackPeak = number
+            else if (name === 'REPLAYGAIN_ALBUM_GAIN') metadata.replayGain.albumGain = number
+            else if (name === 'REPLAYGAIN_ALBUM_PEAK') metadata.replayGain.albumPeak = number
+          }
+          else if (description !== '') {
+            metadata.custom ??= {}
+            metadata.custom[description] = text
+          }
+          break
+        }
+        case 'TSSE':
+        case 'TSS':
+          metadata.encoder = value
+          break
+        case 'TCOP':
+        case 'TCR':
+          metadata.copyright = value
+          break
+        case 'TENC':
+        case 'TEN':
+          metadata.encodedBy = value
+          break
+        case 'TBPM':
+        case 'TBP': {
+          const bpm = Number.parseInt(value, 10)
+          if (!Number.isNaN(bpm))
+            metadata.bpm = bpm
+          break
+        }
+        case 'TSRC':
+          metadata.isrc = value
+          break
+        case 'APIC':
+        case 'PIC': {
+          const picture = parseId3PictureFrame(frame.data, frame.id === 'PIC')
+          if (picture && picture.data.length > 0) {
+            metadata.coverArt ??= []
+            metadata.coverArt.push({
+              data: picture.data,
+              mimeType: picture.mimeType,
+              description: picture.description || PICTURE_TYPES[picture.type] || 'Unknown',
+            })
+          }
+          break
+        }
+      }
+    }
+  }
+
+  // Fill in from ID3v1 if missing
+  if (id3v1) {
+    if (!metadata.title && id3v1.title) metadata.title = id3v1.title
+    if (!metadata.artist && id3v1.artist) metadata.artist = id3v1.artist
+    if (!metadata.album && id3v1.album) metadata.album = id3v1.album
+    if (!metadata.year && id3v1.year) metadata.year = Number.parseInt(id3v1.year, 10)
+    if (!metadata.comment && id3v1.comment) metadata.comment = id3v1.comment
+    if (!metadata.trackNumber && id3v1.track) metadata.trackNumber = id3v1.track
+  }
+
+  return metadata
 }
 
 // ---------------------------------------------------------------------------

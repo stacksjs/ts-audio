@@ -8,7 +8,7 @@ Read and written by the format packages. There is no ffmpeg behind any of them.
 | --- | --- | --- | --- |
 | MP3 | `.mp3` | yes, with ID3v1 and ID3v2 | yes |
 | WAV / RF64 | `.wav` | yes | yes, switching to RF64 past 4 GB |
-| AAC (ADTS) | `.aac` | yes | yes |
+| AAC (ADTS) | `.aac` | yes, with ID3v1 and ID3v2 | yes |
 | FLAC | `.flac` | yes, with Vorbis comments and pictures | yes |
 | Ogg | `.ogg`, `.opus`, `.oga` | yes: Vorbis, Opus and FLAC, with Vorbis comments and pictures | yes, the same three |
 

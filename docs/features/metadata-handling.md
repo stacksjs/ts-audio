@@ -117,6 +117,7 @@ What each container is written with:
 | Container | Written as | Holds |
 | --- | --- | --- |
 | MP3 | an ID3v2.3 tag ahead of the frames | every field; ReplayGain and `custom` as `TXXX` frames, cover art as `APIC` |
+| AAC (ADTS) | the same ID3v2.3 tag, ahead of the frames, as ffmpeg writes one and HLS segments carry one | every field, as MP3 |
 | FLAC | a `VORBIS_COMMENT` block, and one `PICTURE` block per image | every field |
 | Ogg | the comment header (`OpusTags`, or Vorbis's), cover art as `METADATA_BLOCK_PICTURE`; in Ogg FLAC, a comment block and PICTURE blocks | every field |
 | WAV | a `LIST`/`INFO` chunk ahead of `data` | title, artist, album, comment, copyright, date, genre, track number and encoder only — INFO has no place for the rest, and they are left out |
@@ -128,7 +129,9 @@ Two things to know:
   readers — macOS Spotlight among them — take it for a single-byte code page,
   so accented or non-Latin text shows garbled there. ASCII reads the same
   everywhere.
-- **AAC is not tagged.** ADTS has no tag container.
+- **An ADTS tag is a convention, not part of the format.** ffmpeg, Apple's
+  tools and HLS read and write it, but a player that expects bare frames may
+  not.
 
 MP3 text is written as ISO-8859-1 when it is plain ASCII and as UTF-16
 otherwise, the two encodings ID3v2.3 has; v2.3 rather than v2.4 because every

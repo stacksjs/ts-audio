@@ -12,19 +12,11 @@
 
 import type { AudioPacketDecoder, AudioTrack, DecodedAudioChunk, EncodedPacket } from '@ts-audio/core'
 import type { Mp3FrameHeader } from './mp3-decoder'
-import { AudioTooLongError, UnsupportedAudioCodecError } from '@ts-audio/core'
+import { AudioTooLongError, id3v2Length, UnsupportedAudioCodecError } from '@ts-audio/core'
 import { Mp3DecodeError, Mp3Decoder, mp3SideInfoLength, parseMp3Header } from './mp3-decoder'
 
 /** The decoder's own delay, which LAME's encoder delay leaves out: 528 samples of filterbank, plus one. */
 export const DECODER_DELAY = 529
-
-/** The length of the ID3v2 tag at `at`, or 0 when there is none. */
-function id3v2Length(bytes: Uint8Array, at: number): number {
-  if (at + 10 > bytes.length || bytes[at] !== 0x49 || bytes[at + 1] !== 0x44 || bytes[at + 2] !== 0x33)
-    return 0
-  const size = ((bytes[at + 6] & 0x7F) << 21) | ((bytes[at + 7] & 0x7F) << 14) | ((bytes[at + 8] & 0x7F) << 7) | (bytes[at + 9] & 0x7F)
-  return 10 + size + (bytes[at + 5] & 0x10 ? 10 : 0)
-}
 
 function skipId3(bytes: Uint8Array): number {
   let at = 0

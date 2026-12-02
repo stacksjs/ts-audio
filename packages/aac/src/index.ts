@@ -3,8 +3,8 @@
  * Implements ADTS (Audio Data Transport Stream) format demuxing/muxing
  */
 
-import type { Source, Target, AudioTrack, EncodedPacket, AudioCodec } from '@ts-audio/core'
-import { InputFormat, OutputFormat, Demuxer, Muxer, Reader } from '@ts-audio/core'
+import type { Source, Target, AudioTrack, AudioMetadata, EncodedPacket, AudioCodec, ID3v2Tag } from '@ts-audio/core'
+import { InputFormat, OutputFormat, Demuxer, Muxer, Reader, encodeId3v2, id3ToMetadata, id3v2Length, parseId3v1, parseId3v2 } from '@ts-audio/core'
 
 // AAC sample rates
 const AAC_SAMPLE_RATES: (number | null)[] = [
@@ -110,19 +110,28 @@ function parseAdtsHeader(data: Uint8Array, offset: number): AdtsHeader | null {
   return header
 }
 
-/** The length of the ID3v2 tag at `at`, or 0 when there is none. */
-function id3v2Length(bytes: Uint8Array, at: number): number {
-  if (at + 10 > bytes.length || bytes[at] !== 0x49 || bytes[at + 1] !== 0x44 || bytes[at + 2] !== 0x33)
-    return 0
-  const size = ((bytes[at + 6] & 0x7F) << 21) | ((bytes[at + 7] & 0x7F) << 14) | ((bytes[at + 8] & 0x7F) << 7) | (bytes[at + 9] & 0x7F)
-  return 10 + size + (bytes[at + 5] & 0x10 ? 10 : 0)
-}
-
 /** Where the data starts after its ID3v2 tags: HLS audio segments carry one, as ffmpeg can be told to write. */
 function skipId3(bytes: Uint8Array): number {
   let at = 0
   for (let length = id3v2Length(bytes, at); length; length = id3v2Length(bytes, at)) at += length
   return at
+}
+
+/**
+ * The ID3 tags around an ADTS stream: the v2 tags before it, as HLS segments
+ * and ffmpeg write them, and a v1 tag after it.
+ */
+function readTags(bytes: Uint8Array): AudioMetadata {
+  const frames: ID3v2Tag['frames'] = []
+  let first: ID3v2Tag | null = null
+  for (let at = 0, length = id3v2Length(bytes, at); length; at += length, length = id3v2Length(bytes, at)) {
+    const tag = parseId3v2(bytes.subarray(at, at + length))
+    if (!tag)
+      break
+    first ??= tag
+    frames.push(...tag.frames)
+  }
+  return id3ToMetadata(parseId3v1(bytes), first && { ...first, frames })
 }
 
 /** Whether two headers are of one stream: what a frame that follows another must share with it. */
@@ -260,6 +269,7 @@ export class AacDemuxer extends Demuxer {
       }
       if (!found?.frames.length)
         return
+      this._metadata = readTags(data!)
 
       const { header } = found
       this.sampleRate = AAC_SAMPLE_RATES[header.samplingFrequencyIndex] ?? 44100
@@ -362,6 +372,10 @@ export class AacMuxer extends Muxer {
   }
 
   protected async writeTrailer(): Promise<void> {
+    // An ID3 tag first, as ffmpeg writes one and players and HLS read it.
+    const tag = encodeId3v2(this.metadata)
+    if (tag)
+      await this.writer.writeBytes(tag)
     for (const packet of this.packets) {
       await this.writer.writeBytes(packet)
     }
