@@ -1,5 +1,28 @@
 # Changelog
 
+[Compare changes](https://github.com/stacksjs/ts-audio/compare/v-audio-0.2.1...v0.3.0)
+
+## ✨ Features
+
+- **url-transform**: add zero-ffmpeg audio URL transform parser and WAV peak SVG ([a9d6ffd](https://github.com/stacksjs/ts-audio/commit/a9d6ffd)) _(by Chris)_
+- **aac**: read and write ID3 tags in ADTS streams ([ab02114](https://github.com/stacksjs/ts-audio/commit/ab02114)) _(by glennmichael123)_
+
+## 🐛 Bug Fixes
+
+- **conversion**: cut copied WAV to the sample, and keep every packet a range touches ([d0cb939](https://github.com/stacksjs/ts-audio/commit/d0cb939)) _(by glennmichael123)_
+- **aac**: read ADTS behind ID3 tags, and confirm frames before trusting them ([ed5e981](https://github.com/stacksjs/ts-audio/commit/ed5e981)) _(by glennmichael123)_
+
+## 🔧 Chores
+
+- **deps**: update actions/checkout action to v7 (#2505) ([cc4e670](https://github.com/stacksjs/ts-audio/commit/cc4e670)) _(by [renovate[bot]](https://github.com/renovate[bot]))_ ([#2505](https://github.com/stacksjs/ts-audio/issues/2505))
+- **deps**: update actions/cache action to v6 (#2506) ([8865af2](https://github.com/stacksjs/ts-audio/commit/8865af2)) _(by [renovate[bot]](https://github.com/renovate[bot]))_ ([#2506](https://github.com/stacksjs/ts-audio/issues/2506))
+
+## Contributors
+
+- _Chris_
+- _[renovate[bot]](https://github.com/renovate[bot])_
+- _glennmichael123_
+
 [Compare changes](https://github.com/stacksjs/ts-audio/compare/v-audio-0.2.0...v-audio-0.2.1)
 
 ## 🐛 Bug Fixes
