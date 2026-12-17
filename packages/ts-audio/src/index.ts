@@ -43,6 +43,7 @@ export { Conversion, convert } from './conversion'
 export * from './delivery'
 export * from './delivery-workflow'
 export * from './native-transcode'
+export * from './url-transform'
 
 // Transforms
 export { imdct } from './transform'
